@@ -41,12 +41,12 @@ container-check: container-pull ## Check the host GPU and Docker GPU access (nee
 container-pull: ## Pull the studio image
 	docker pull $(IMAGE)
 
-container-up: container-pull ## Create or recreate the studio container (keeps /workspace data)
+container-up: container-pull ## Create the studio container; asks before recreating one (keeps /workspace data)
 	@mkdir -p "$(WORKSPACE)"
 	@if docker ps -a --format '{{.Names}}' | grep -qxF '$(CONTAINER)'; then \
 		if [ "$(FORCE)" != "1" ]; then \
 			read -r -p "Container '$(CONTAINER)' already exists. Remove it and recreate? [y/N] " ans; \
-			case "$ans" in [yY]*) ;; *) echo "Aborted. Use FORCE=1 to skip this prompt."; exit 1 ;; esac; \
+			case "$$ans" in [yY]*) ;; *) echo "Aborted. Use FORCE=1 to skip this prompt."; exit 1 ;; esac; \
 		fi; \
 		docker rm -f $(CONTAINER) >/dev/null 2>&1; \
 	fi
@@ -54,7 +54,7 @@ container-up: container-pull ## Create or recreate the studio container (keeps /
 	docker run -d --name $(CONTAINER) --gpus $(GPU) --shm-size=$(SHM_SIZE) \
 		-p $(STUDIO_PORT):3000 \
 		-v "$(WORKSPACE):/workspace" \
-		"$@" \
+		"$$@" \
 		$(IMAGE)
 	@echo "Studio: http://localhost:$(STUDIO_PORT) (create your password within 15 minutes)"
 	@echo "Models (~128 GB) download in the background; follow them with: make container-logs"
@@ -78,7 +78,7 @@ container-status: ## Show whether the container is running and its ports
 	@docker ps -a --filter name=^/$(CONTAINER)$$ --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 container-update: ## Pull the latest image and recreate the container
-	$(MAKE) container-up FORCE=1
+	@$(MAKE) --no-print-directory container-up FORCE=1
 	@echo "Updated. If a newer image was pulled, this container now runs it."
 
 container-remove: ## Delete the container (keeps the WORKSPACE folder on disk)

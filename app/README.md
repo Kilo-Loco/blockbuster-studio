@@ -59,7 +59,7 @@ doing. Model download logs also live inside the data folder, under `studio/logs/
 |---|---|
 | `make container-check` | Check `nvidia-smi` on the host and that Docker can see the GPU |
 | `make container-pull` | Pull `docker.io/kiloloco/blockbuster-studio:latest` |
-| `make container-up` | Create or recreate the container; pulls the image first |
+| `make container-up` | Create the container; pulls the image first. If it already exists, asks before recreating it (`FORCE=1` skips the question) |
 | `make container-start` | Resume a stopped container (no model re-download) |
 | `make container-stop` | Stop the container; keeps models, films and password |
 | `make container-restart` | Restart it (reopens the 15-minute setup window if unclaimed) |
@@ -69,8 +69,8 @@ doing. Model download logs also live inside the data folder, under `studio/logs/
 | `make container-update` | Pull the latest image and recreate the container |
 | `make container-remove` | Delete the container (the data folder is kept) |
 
-`make container-up` recreates the container, but your data lives on a host folder, so models,
-projects and password survive. Only `make container-remove` without that folder, or deleting the
+Recreating the container (`make container-update`, or `make container-up` after you confirm) is
+safe: your data lives on a host folder, so models, projects and password survive. Only `make container-remove` without that folder, or deleting the
 folder yourself, loses anything.
 
 ### Where your data lives
