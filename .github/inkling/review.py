@@ -487,8 +487,11 @@ def react(repo, comment_id, content):
 
 
 def main():
-    repo, number = os.environ["REPO"], int(os.environ["PR_NUMBER"])
-    comment_id = os.environ.get("COMMENT_ID", "").strip()
+    run(os.environ["REPO"], int(os.environ["PR_NUMBER"]), os.environ.get("COMMENT_ID", "").strip())
+
+
+def run(repo, number, comment_id=""):
+    """Review one PR and post (then update) its Inkling review comment. fix.py calls this too."""
     react(repo, comment_id, "eyes")
     pr = gh(f"/repos/{repo}/pulls/{number}")
     if pr["state"] != "open":
