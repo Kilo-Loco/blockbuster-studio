@@ -26,14 +26,18 @@ Runpod is the setup we test on. Running on your own computer should work the sam
 Pick a folder for the studio's models and films, then run:
 
 ```sh
-docker run -d --name blockbuster-studio --gpus all --shm-size=16g -p 3000:3000 \
+docker run -d --name blockbuster-studio --gpus all --shm-size=16g -p 127.0.0.1:3000:3000 \
   -v ~/blockbuster-studio:/workspace \
   docker.io/kiloloco/blockbuster-studio:latest
 ```
 
+Binding to `127.0.0.1` keeps the studio on this computer only. The port is not protected by TLS, so do not publish it on a network interface without putting a reverse proxy with TLS in front of it.
+
 The image is large, so the first pull takes a while. Then open **http://localhost:3000** and continue from [Quickstart](/quickstart) step 4, **Create your password**. The 15-minute setup window counts from when the container starts; if you miss it, run `docker restart blockbuster-studio`.
 
 If the studio doesn't come up, `docker logs blockbuster-studio` shows what it's doing.
+
+Prefer to build the image yourself instead of pulling it? Clone the repository and run `docker build -t blockbuster-studio:local -f docker/Dockerfile .` from the repo root, then use `blockbuster-studio:local` in place of `docker.io/kiloloco/blockbuster-studio:latest` in the `docker run` command above.
 
 ## Stop, resume and update
 
@@ -43,4 +47,8 @@ If the studio doesn't come up, `docker logs blockbuster-studio` shows what it's 
 
 Your models, projects and password live in the folder you picked (`~/blockbuster-studio` above), so stopping, removing or updating the container keeps them.
 
-The variables in [Set keys when you deploy](/manage/settings#set-keys-when-you-deploy) work here too: add each one to the `docker run` command with `-e`, before the image name, for example `-e DOWNLOAD_UPSCALE_MODELS=true`.
+The non-secret variables in [Set keys when you deploy](/manage/settings#set-keys-when-you-deploy) work here too: add each one to the `docker run` command with `-e`, before the image name, for example `-e DOWNLOAD_UPSCALE_MODELS=true`.
+
+:::warning[Keep secrets out of plain environment variables]
+Prefer the studio's **Settings** page for Civitai and Hugging Face tokens. Values passed with `-e` are visible in `docker inspect` and your shell history, so don't put passwords or tokens there (`STUDIO_PASSWORD`, `HF_TOKEN`, `CIVITAI_TOKEN`, AI keys). The `-e` example above is non-secret; secrets should be entered in the Settings page instead.
+:::
