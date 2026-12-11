@@ -76,13 +76,14 @@ function clipRequest(req: GenerateRequest, prompt: string, seed: number, loras: 
 }
 
 /** wan_i2v + audioAssetId on LTX-2.5: the audio asset padded/trimmed to the clip length as a 48 kHz stereo WAV in
- *  ComfyUI's input folder (same shape as the dialogue-line path in shot_video.ts, minus the room filter). */
-async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model: VideoModel): Promise<string | undefined> {
+ *  ComfyUI's input folder (same shape as the dialogue-line path in shot_video.ts, minus the room filter).
+ *  `clipSec` overrides the derived clip length (e.g. the ltx_ic render plan's actual length). */
+async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model: VideoModel, clipSec?: number): Promise<string | undefined> {
   if (!req.audioAssetId) return undefined;
   if (model !== 'ltx_2_5') throw Object.assign(new Error('audioAssetId needs the LTX-2.5 video model'), { status: 400 });
   const asset = assetsRepo.get(req.audioAssetId);
   if (!asset || asset.kind !== 'audio') throw Object.assign(new Error('audioAssetId must be an audio asset'), { status: 400 });
-  const clipSec = ltxFramesForDuration(clampDuration(req.durationSec ?? 5, 'ltx_2_5', { quality: req.quality ?? 'fast' })) / LTX_FPS;
+  const sec = clipSec ?? ltxFramesForDuration(clampDuration(req.durationSec ?? 5, 'ltx_2_5', { quality: req.quality ?? 'fast' })) / LTX_FPS;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-track-'));
   const out = path.join(dir, 'track.wav');
   try {
