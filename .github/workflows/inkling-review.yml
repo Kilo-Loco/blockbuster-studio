@@ -40,12 +40,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      checks: write
       issues: write
     concurrency:
       group: runpod-code-review-${{ github.event.pull_request.number || inputs.pr_number || github.event.issue.number }}
       cancel-in-progress: true
     steps:
-      - uses: Kilo-Loco/runpod-code-review@5f8d0d288b0e881718e0309752a2487c2c37b2fe # v1
+      - uses: Kilo-Loco/runpod-code-review@7ca857361087fe3f32be44572f920cf87e655f9c # v1
         with:
           runpod-api-key: ${{ secrets.RUNPOD_API_KEY }}
           endpoint-id: ${{ vars.INKLING_ENDPOINT_ID }}
@@ -65,12 +66,13 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      checks: write
       issues: write
     concurrency:
       group: runpod-code-review-commands-${{ github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      - uses: Kilo-Loco/runpod-code-review@5f8d0d288b0e881718e0309752a2487c2c37b2fe # v1
+      - uses: Kilo-Loco/runpod-code-review@7ca857361087fe3f32be44572f920cf87e655f9c # v1
         with:
           runpod-api-key: ${{ secrets.RUNPOD_API_KEY }}
           endpoint-id: ${{ vars.INKLING_ENDPOINT_ID }}
