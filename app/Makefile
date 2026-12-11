@@ -25,7 +25,7 @@ help: ## Show this help
 		/^##@/ {printf "\n\033[1m%s\033[0m\n", substr($$0, 5)} \
 		/^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo
-	@echo "Overrides: NPM=... · IMAGE=... · WORKSPACE=... · STUDIO_PORT=... · DOCKER_ENV=\"-e KEY=value\""
+	@echo "Overrides: NPM=... · IMAGE=... · WORKSPACE=... · STUDIO_PORT=... · DOCKER_ENV=\"-e KEY=value\" · FORCE=1 to skip the recreate prompt"
 	@echo "Env vars pass through for dev: MOCK_DELAY_MS=0 make dev"
 
 ##@ Full studio in Docker (own GPU, e.g. RTX 5090)
@@ -43,11 +43,18 @@ container-pull: ## Pull the studio image
 
 container-up: container-pull ## Create or recreate the studio container (keeps /workspace data)
 	@mkdir -p "$(WORKSPACE)"
-	@docker rm -f $(CONTAINER) >/dev/null 2>&1 || true
+	@if docker ps -a --format '{{.Names}}' | grep -qxF '$(CONTAINER)'; then \
+		if [ "$(FORCE)" != "1" ]; then \
+			read -r -p "Container '$(CONTAINER)' already exists. Remove it and recreate? [y/N] " ans; \
+			case "$ans" in [yY]*) ;; *) echo "Aborted. Use FORCE=1 to skip this prompt."; exit 1 ;; esac; \
+		fi; \
+		docker rm -f $(CONTAINER) >/dev/null 2>&1; \
+	fi
+	@eval "set -- $(DOCKER_ENV)" && \
 	docker run -d --name $(CONTAINER) --gpus $(GPU) --shm-size=$(SHM_SIZE) \
 		-p $(STUDIO_PORT):3000 \
 		-v "$(WORKSPACE):/workspace" \
-		$(DOCKER_ENV) \
+		"$@" \
 		$(IMAGE)
 	@echo "Studio: http://localhost:$(STUDIO_PORT) (create your password within 15 minutes)"
 	@echo "Models (~128 GB) download in the background; follow them with: make container-logs"
@@ -70,7 +77,8 @@ container-shell: ## Open a shell inside the container
 container-status: ## Show whether the container is running and its ports
 	@docker ps -a --filter name=^/$(CONTAINER)$$ --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
-container-update: container-up ## Pull the latest image and recreate the container
+container-update: ## Pull the latest image and recreate the container
+	$(MAKE) container-up FORCE=1
 	@echo "Updated. If a newer image was pulled, this container now runs it."
 
 container-remove: ## Delete the container (keeps the WORKSPACE folder on disk)
