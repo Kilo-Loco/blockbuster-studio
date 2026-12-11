@@ -424,8 +424,20 @@ def upsert_comment(repo, number, body):
     return gh(f"/repos/{repo}/issues/{number}/comments", method="POST", body={"body": body})["html_url"]
 
 
+def react(repo, comment_id, content):
+    """Acknowledge a /review comment; best effort."""
+    if not comment_id or DRY_RUN:
+        return
+    try:
+        gh(f"/repos/{repo}/issues/comments/{comment_id}/reactions", method="POST", body={"content": content})
+    except urllib.error.HTTPError:
+        pass
+
+
 def main():
     repo, number = os.environ["REPO"], int(os.environ["PR_NUMBER"])
+    comment_id = os.environ.get("COMMENT_ID", "").strip()
+    react(repo, comment_id, "eyes")
     pr = gh(f"/repos/{repo}/pulls/{number}")
     if pr["state"] != "open":
         print("PR is not open; nothing to review")
@@ -445,6 +457,7 @@ def main():
         print(body)
         return
     print(f"posted: {upsert_comment(repo, number, body)}")
+    react(repo, comment_id, "+1")
 
 
 if __name__ == "__main__":
