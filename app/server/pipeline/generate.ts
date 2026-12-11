@@ -76,17 +76,18 @@ function clipRequest(req: GenerateRequest, prompt: string, seed: number, loras: 
 }
 
 /** wan_i2v + audioAssetId on LTX-2.5: the audio asset padded/trimmed to the clip length as a 48 kHz stereo WAV in
- *  ComfyUI's input folder (same shape as the dialogue-line path in shot_video.ts, minus the room filter). */
-async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model: VideoModel): Promise<string | undefined> {
+ *  ComfyUI's input folder (same shape as the dialogue-line path in shot_video.ts, minus the room filter).
+ *  `clipSec` overrides the derived clip length (e.g. the ltx_ic render plan's actual length). */
+async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model: VideoModel, clipSec?: number): Promise<string | undefined> {
   if (!req.audioAssetId) return undefined;
   if (model !== 'ltx_2_5') throw Object.assign(new Error('audioAssetId needs the LTX-2.5 video model'), { status: 400 });
   const asset = assetsRepo.get(req.audioAssetId);
   if (!asset || asset.kind !== 'audio') throw Object.assign(new Error('audioAssetId must be an audio asset'), { status: 400 });
-  const clipSec = ltxFramesForDuration(clampDuration(req.durationSec ?? 5, 'ltx_2_5', { quality: req.quality ?? 'fast' })) / LTX_FPS;
+  const sec = clipSec ?? ltxFramesForDuration(clampDuration(req.durationSec ?? 5, 'ltx_2_5', { quality: req.quality ?? 'fast' })) / LTX_FPS;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-track-'));
   const out = path.join(dir, 'track.wav');
   try {
-    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', assetDiskPath(asset), '-af', `apad=whole_dur=${clipSec},atrim=0:${clipSec}`, '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', out]);
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', assetDiskPath(asset), '-af', `apad=whole_dur=${sec},atrim=0:${sec}`, '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', out]);
     return await ctx.comfy.uploadImage(await fs.readFile(out), `track_${asset.id}.wav`);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -334,7 +335,7 @@ export function registerGenerateRunner() {
         const { width, height, length, twoStage, controlVideo: controlName, refImage: refName, referenceSheetVideo: sheetName, keyframes } = plan;
         // Optional fixed soundtrack (audioAssetId), as for wan_i2v on LTX-2.5: the Ingredients graph then
         // animates to it instead of inventing sound.
-        const icAudioFile = await soundtrackForClip(ctx, req, 'ltx_2_5');
+        const icAudioFile = await soundtrackForClip(ctx, req, 'ltx_2_5', length / LTX_FPS);
         const videoCount = Math.max(1, Math.min(2, count));
         for (let i = 0; i < videoCount; i++) {
           const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
