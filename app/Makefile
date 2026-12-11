@@ -43,11 +43,17 @@ container-pull: ## Pull the studio image
 
 container-up: container-pull ## Create or recreate the studio container (keeps /workspace data)
 	@mkdir -p "$(WORKSPACE)"
+	@if docker ps --filter name=^/$(CONTAINER)$$ --format '{{.Names}}' | grep -q .; then \
+		echo "Studio container '$(CONTAINER)' is already running; leaving it alone."; \
+		echo "Use 'make container-update' to recreate it, or 'make container-stop' first."; \
+		exit 0; \
+	fi
 	@docker rm -f $(CONTAINER) >/dev/null 2>&1 || true
+	@if [ -n "$(DOCKER_ENV)" ]; then read -ra DOCKER_ENV_ARGS <<< "$(DOCKER_ENV)"; fi; \
 	docker run -d --name $(CONTAINER) --gpus $(GPU) --shm-size=$(SHM_SIZE) \
 		-p $(STUDIO_PORT):3000 \
 		-v "$(WORKSPACE):/workspace" \
-		$(DOCKER_ENV) \
+		"$${DOCKER_ENV_ARGS[@]}" \
 		$(IMAGE)
 	@echo "Studio: http://localhost:$(STUDIO_PORT) (create your password within 15 minutes)"
 	@echo "Models (~128 GB) download in the background; follow them with: make container-logs"
@@ -70,7 +76,15 @@ container-shell: ## Open a shell inside the container
 container-status: ## Show whether the container is running and its ports
 	@docker ps -a --filter name=^/$(CONTAINER)$$ --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
-container-update: container-up ## Pull the latest image and recreate the container
+container-update: container-pull ## Pull the latest image and recreate the container
+	@mkdir -p "$(WORKSPACE)"
+	@docker rm -f $(CONTAINER) >/dev/null 2>&1 || true
+	@read -ra DOCKER_ENV_ARGS <<< "$(DOCKER_ENV)"; \
+	docker run -d --name $(CONTAINER) --gpus $(GPU) --shm-size=$(SHM_SIZE) \
+		-p $(STUDIO_PORT):3000 \
+		-v "$(WORKSPACE):/workspace" \
+		"$${DOCKER_ENV_ARGS[@]}" \
+		$(IMAGE)
 	@echo "Updated. If a newer image was pulled, this container now runs it."
 
 container-remove: ## Delete the container (keeps the WORKSPACE folder on disk)
