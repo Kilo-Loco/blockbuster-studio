@@ -1,0 +1,40 @@
+name: Inkling PR review
+
+# pull_request_target so reviews also run for PRs from forks (which is where outside
+# contributions come from) with access to the RUNPOD_API_KEY secret. That is only safe because
+# this workflow never checks out or runs the PR's code: it runs the base branch's copy of the
+# reviewer, which reads the diff through the GitHub API.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write # PR comments go through the issues API
+
+concurrency:
+  group: inkling-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the reviewer from the default branch (never the PR)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/inkling
+          persist-credentials: false
+
+      - name: Review with Inkling 2 Mini
+        run: python3 .github/inkling/review.py
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          INKLING_ENDPOINT_ID: ${{ vars.INKLING_ENDPOINT_ID }}
