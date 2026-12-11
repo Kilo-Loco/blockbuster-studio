@@ -20,6 +20,14 @@ on:
         required: true
         type: number
 
+# Whose comments count: the `author_association == 'OWNER'` checks below decide which jobs start,
+# and the action's allowed-associations input (default OWNER) is checked again inside. To let more
+# people use the commands, change both, for example:
+#   contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
+#   allowed-associations: OWNER,MEMBER
+#
+# @v1 follows the latest v1 release. These jobs hold your Runpod key and write access, so for a
+# repo you care about, pin a full commit SHA instead: uses: Kilo-Loco/runpod-code-review@<sha> # v1
 jobs:
   # Reviews need no write access to code.
   review:
@@ -37,7 +45,7 @@ jobs:
       group: runpod-code-review-${{ github.event.pull_request.number || inputs.pr_number || github.event.issue.number }}
       cancel-in-progress: true
     steps:
-      - uses: Kilo-Loco/runpod-code-review@v1
+      - uses: Kilo-Loco/runpod-code-review@5f8d0d288b0e881718e0309752a2487c2c37b2fe # v1
         with:
           runpod-api-key: ${{ secrets.RUNPOD_API_KEY }}
           endpoint-id: ${{ vars.INKLING_ENDPOINT_ID }}
@@ -62,7 +70,7 @@ jobs:
       group: runpod-code-review-commands-${{ github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      - uses: Kilo-Loco/runpod-code-review@v1
+      - uses: Kilo-Loco/runpod-code-review@5f8d0d288b0e881718e0309752a2487c2c37b2fe # v1
         with:
           runpod-api-key: ${{ secrets.RUNPOD_API_KEY }}
           endpoint-id: ${{ vars.INKLING_ENDPOINT_ID }}
