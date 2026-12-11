@@ -1,0 +1,46 @@
+name: Inkling PR fix
+
+# "/fix <what to change>" from the repo owner on a PR: Inkling 2 Mini edits the PR's files, using
+# the thread (its own review, other comments) as context, commits the fix on top of the PR's
+# commits and reviews the result. For a PR from a fork, the fix goes on a new branch
+# inkling/fix-<n> with its own PR, since Actions can't push to forks.
+#
+# Like the review, this never checks out or runs the PR's code: files are read and written
+# through the GitHub API, and the model can only edit files the PR already changes (not .github/).
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write # commit the fix on a branch
+  pull-requests: write # open the fix PR, comment
+  issues: write
+
+concurrency:
+  group: inkling-fix-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.author_association == 'OWNER' &&
+      startsWith(github.event.comment.body, '/fix')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the fixer from the default branch (never the PR)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/inkling
+          persist-credentials: false
+
+      - name: Fix with Inkling 2 Mini
+        run: python3 .github/inkling/fix.py
+        env:
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          INKLING_ENDPOINT_ID: ${{ vars.INKLING_ENDPOINT_ID }}
+          ALLOWED_ASSOCIATIONS: OWNER

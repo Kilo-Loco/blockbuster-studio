@@ -5,6 +5,7 @@ Runs in GitHub Actions (see .github/workflows/inkling-commands.yml). Standard li
 
   /approve              merge the PR, but only the exact commit Inkling reviewed
   /changes <note>       request changes with the note
+  (/fix is handled by fix.py)
 
 Only comments from the accounts in ALLOWED_ASSOCIATIONS (default: the repo OWNER) count. The
 model never merges anything: the merge is triggered by a person's comment, and GitHub refuses it
@@ -109,6 +110,14 @@ def main():
         sys.exit(1)
     react(repo, comment["id"], "rocket")
     print(f"merged {repo}#{number} at {sha[:7]}")
+
+    # A fix PR from /fix carries the original's commits, so the original is done too.
+    m = re.search(r"<!-- inkling-fix-pr for=(\d+) -->", pr.get("body") or "")
+    if m and pr["user"]["login"] == "github-actions[bot]":
+        original = int(m.group(1))
+        reply(repo, original, f"Merged in #{number}, together with the Inkling fix. Thank you for the contribution!")
+        gh(f"/repos/{repo}/pulls/{original}", method="PATCH", body={"state": "closed"})
+        print(f"closed #{original}")
 
 
 if __name__ == "__main__":
