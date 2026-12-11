@@ -23,8 +23,10 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
-  issues: write # PR comments and reactions go through the issues API
+  # GitHub only lets the Actions token comment on (and react in) a PR with pull-requests: write,
+  # even though those calls go through the issues API. It still can't merge: contents is read.
+  pull-requests: write
+  issues: write
 
 concurrency:
   group: inkling-review-${{ github.event.pull_request.number || inputs.pr_number || github.event.issue.number }}

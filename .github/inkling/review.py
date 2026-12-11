@@ -227,6 +227,54 @@ def _chat(body, attempts, delay):
     sys.exit("the Inkling endpoint never became ready")
 
 
+def endpoint_info():
+    """GET /info: the GPU this review runs on. Best effort; call once a worker is warm."""
+    key, endpoint_id = os.environ.get("RUNPOD_API_KEY"), os.environ.get("INKLING_ENDPOINT_ID")
+    try:
+        if key and endpoint_id:
+            req = urllib.request.Request(f"https://{endpoint_id}.api.runpod.ai/info",
+                                         headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read())
+        if DRY_RUN:
+            import runpod
+
+            return runpod.Api(app="inkling-pr-review", name="inkling").get("/info")
+    except Exception as e:
+        print(f"no endpoint info: {str(e)[:150]}", flush=True)
+    return {}
+
+
+def badges(info=None, seconds=None):
+    """One line naming the model and the Runpod GPU, shown at the top of the comment."""
+    gpus = (info or {}).get("gpus") or []
+    if gpus:
+        name = gpus[0]["name"].removeprefix("NVIDIA ").removesuffix(" Server Edition")
+        gpu = f"{len(gpus)}× {name}" if len(gpus) > 1 else name
+        gpu = f"⚡ {gpu} · {gpus[0]['memory_gb']} GB"
+    else:
+        gpu = "⚡ starting a GPU worker…"
+    parts = ["🧠 Inkling 2 Mini", gpu, "☁️ Runpod Serverless"]
+    if seconds is not None:
+        parts.append(f"⏱️ {seconds:.0f} s")
+    return " · ".join(f"`{p}`" for p in parts)
+
+
+def render_status(pr, info=None, failed=None):
+    sha = pr["head"]["sha"][:7]
+    if failed:
+        head = f"### Inkling review: ❌ Couldn't finish reviewing `{sha}`"
+        note = f"{clean(failed, 300)}\n\nReply **`/review`** to try again."
+    else:
+        head = f"### Inkling review: ⏳ Reviewing `{sha}`…"
+        note = ("Reading the diff now. This comment turns into the review when it's done."
+                if info else
+                "Waking a GPU worker on Runpod (about 4 minutes from cold, seconds if it's warm). "
+                "This comment turns into the review when it's done.")
+    # No sha= in this marker, so /approve can't merge until a finished review names the commit.
+    return f"{head}\n\n{badges(info)}\n\n{note}\n\n{MARKER} status={'failed' if failed else 'pending'} -->"
+
+
 SYSTEM = """You review pull requests for an open source repository. The maintainer reads your
 review on their phone and replies /approve or /changes, so be short, specific and correct.
 
@@ -329,13 +377,15 @@ def run_tool(name, args, pr):
     return f"(unknown tool {name})"
 
 
-def review(pr, files, commits, flags):
+def review(pr, files, commits, flags, on_first_reply=None):
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": build_prompt(pr, files, commits, flags)}]
     tool_calls_made = 0
     for turn in range(MAX_TURNS):
         if tool_calls_made >= MAX_TOOL_CALLS:
             break
         resp = chat({"messages": messages, "tools": TOOLS, "max_tokens": MAX_TOKENS})
+        if turn == 0 and on_first_reply:
+            on_first_reply()
         msg = resp["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -381,13 +431,15 @@ def clean(text, limit=600):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def render(pr, result, flags):
+def render(pr, result, flags, info=None, seconds=None):
     sha = pr["head"]["sha"]
     approve = result["verdict"] == "APPROVE"
     title = "Looks good to merge" if approve else "Needs changes"
     icon = {"high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪️"}
     lines = [
         f"### Inkling review: {'✅' if approve else '⚠️'} {title}",
+        "",
+        badges(info, seconds),
         "",
         f"**What it does:** {clean(result.get('summary'))}",
         "",
@@ -406,7 +458,7 @@ def render(pr, result, flags):
     lines += [
         "",
         "---",
-        f"Reviewed commit `{sha[:7]}` with Inkling 2 Mini on a Runpod endpoint "
+        f"Reviewed commit `{sha[:7]}` with Inkling 2 Mini on a Runpod Serverless endpoint "
         f"({result.get('_tool_calls', 0)} file lookups). This is a triage aid, not a security guarantee.",
         "",
         "Maintainer: reply **`/approve`** to merge this exact commit, or **`/changes <what to fix>`** to request changes.",
@@ -447,16 +499,33 @@ def main():
     flags = automated_checks(pr, files, commits)
     print(f"reviewing {repo}#{number} at {pr['head']['sha'][:7]}: {len(files)} files, {len(flags)} automated flags", flush=True)
 
-    start = time.time()
-    result = review(pr, files, commits, flags)
-    print(f"verdict {result['verdict']} in {time.time() - start:.0f}s", flush=True)
+    def post(body):
+        if DRY_RUN:
+            print(f"\n----- comment (dry run, not posted) -----\n{body}\n", flush=True)
+        else:
+            print(f"posted: {upsert_comment(repo, number, body)}", flush=True)
 
-    body = render(pr, result, flags)
-    if DRY_RUN:
-        print("\n----- comment (dry run, not posted) -----\n")
-        print(body)
-        return
-    print(f"posted: {upsert_comment(repo, number, body)}")
+    info = {}
+
+    def worker_ready():
+        info.update(endpoint_info())
+        print(f"worker: {json.dumps(info)}", flush=True)
+        post(render_status(pr, info))
+
+    post(render_status(pr))
+    start = time.time()
+    try:
+        result = review(pr, files, commits, flags, on_first_reply=worker_ready)
+    except BaseException as e:  # includes sys.exit from the endpoint retry loop
+        reason = str(e) or type(e).__name__
+        try:
+            post(render_status(pr, info, failed=f"The review stopped: {reason}"))
+        finally:
+            react(repo, comment_id, "confused")
+        raise
+    seconds = time.time() - start
+    print(f"verdict {result['verdict']} in {seconds:.0f}s", flush=True)
+    post(render(pr, result, flags, info, seconds))
     react(repo, comment_id, "+1")
 
 
