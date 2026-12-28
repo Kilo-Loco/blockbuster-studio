@@ -1,12 +1,20 @@
 import { Hono } from 'hono';
-import { jobs as jobsRepo } from '../db';
+import { jobs as jobsRepo, loras as lorasRepo } from '../db';
 import { cancel, enqueue, retry } from '../pipeline/queue';
 import { enhancePrompt } from '../ai/breakdown';
 import type { GenerateRequest } from '../../shared/types';
-import { aspectError } from '../../shared/presets';
+import { VIDEO_MODEL_LABEL, aspectError } from '../../shared/presets';
 import { waitForJobs, waitMs, withStatusUrl } from '../pipeline/wait';
 
 export const jobsRoutes = new Hono();
+
+/** "LTX-2.5 + Silk Dance: a woman…". Engine ids are historical (wan_t2v renders on any video model), so a request
+ *  that names its video model is titled with that, and with the LoRAs that tell two otherwise equal jobs apart. */
+function generateTitle(req: GenerateRequest): string {
+  const model = (req.videoModel && VIDEO_MODEL_LABEL[req.videoModel]) || req.engine;
+  const names = (Array.isArray(req.loras) ? req.loras : []).map((l) => lorasRepo.get(l.loraId)?.name).filter(Boolean);
+  return `${[model, ...names].join(' + ')}: ${(req.prompt ?? '').slice(0, 60)}`;
+}
 
 jobsRoutes.post('/api/generate', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as GenerateRequest;
@@ -26,7 +34,7 @@ jobsRoutes.post('/api/generate', async (c) => {
   }
   const job = enqueue({
     type: 'generate',
-    title: `${body.engine}: ${(body.prompt ?? '').slice(0, 60)}`,
+    title: generateTitle(body),
     params: { ...body, count: Math.max(1, Math.min(4, body.count || 1)) },
     projectId: body.projectId,
     shotId: body.shotId,

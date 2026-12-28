@@ -7,9 +7,9 @@ import { api, mediaUrl } from '../../lib/api';
 import { toast } from '../../lib/store';
 import { useJobsStore } from '../../lib/store';
 import { useEngineState } from '../../hooks/useEngineState';
-import type { Asset, Character, CameraMoveId, ID, Location, LoraRef, Project, Scene, Shot, ShotSize } from '@shared/types';
+import type { Asset, Character, CameraMoveId, ID, Location, LoraFamily, LoraRef, Project, Scene, Shot, ShotSize } from '@shared/types';
 import { shotAngle, projectMarks } from '@shared/camera';
-import { CAMERA_MOVES, SHOT_SIZES, VIDEO_MODEL_LABEL, durationsFor, nearestDuration } from '@shared/presets';
+import { CAMERA_MOVES, LORA_FAMILY_LABEL, SHOT_SIZES, VIDEO_LORA_FAMILY, VIDEO_MODEL_LABEL, durationsFor, nearestDuration } from '@shared/presets';
 import { Sheet, Segmented, Button, IconButton, Popover, Tooltip, Slider, Progress } from '../ui';
 import { MiniMap } from './MiniMap';
 import { LineVoice } from './LineVoice';
@@ -209,10 +209,10 @@ export function ShotPanel({
   const debouncedKeyframePrompt = useDebouncedCallback((v: string) => patch.mutate({ keyframePrompt: v }), 700);
   const debouncedMotionPrompt = useDebouncedCallback((v: string) => patch.mutate({ motionPrompt: v }), 700);
 
-  const { data: loras } = useQuery({
-    queryKey: ['loras', shot.keyframeMode === 'compose' ? 'qwen_edit' : 'zimage'],
-    queryFn: () => api.loras(shot.keyframeMode === 'compose' ? 'qwen_edit' : 'zimage'),
-  });
+  // LoRAs for the frame, LoRAs for the clip (installed video models), and any already on the shot.
+  const { data: allLoras } = useQuery({ queryKey: ['loras'], queryFn: () => api.loras() });
+  const loraFamilies: LoraFamily[] = [shot.keyframeMode === 'compose' ? 'qwen_edit' : 'zimage', ...(system?.videoModels ?? []).map((m) => VIDEO_LORA_FAMILY[m])];
+  const loras = allLoras?.filter((l) => loraFamilies.includes(l.family) || shot.loras?.some((r) => r.loraId === l.id));
 
   const keyframeJob = useMutation({
     mutationFn: () => api.shotKeyframe(shot.id),
@@ -589,7 +589,9 @@ export function ShotPanel({
                 return (
                   <div key={l.id} className="flex flex-col gap-1 rounded-lg px-2 py-1.5 hover:bg-white/6">
                     <button onClick={() => toggleLora(l.id, l.defaultStrength)} className="flex items-center justify-between text-left text-xs text-[var(--color-ink-1)]">
-                      <span>{l.name}</span>
+                      <span>
+                        {l.name} <span className="text-[var(--color-ink-3)]">{LORA_FAMILY_LABEL[l.family]}</span>
+                      </span>
                       {ref && <Check className="size-3.5 text-[var(--color-amber-400)]" />}
                     </button>
                     {ref && (

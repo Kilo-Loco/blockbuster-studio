@@ -101,7 +101,7 @@ Engine semantics for `POST /api/generate`:
 | POST | `/api/locations/:id/angles` | `{angle: AngleSpec}` → `Job` (cached in `angleViews`) |
 | GET/POST | `/api/styles` ; GET/PATCH/DELETE `/api/styles/:id` | |
 | GET | `/api/loras?family=` | → `Lora[]` (bundled speed LoRAs hidden) |
-| POST | `/api/loras/import` | `LoraImportRequest` → `Lora` (status `downloading`; progress via `lora` events) |
+| POST | `/api/loras/import` | `LoraImportRequest` → `Lora` + `jobId` (status `downloading`; progress via `lora` events). The job fails when Civitai's base model isn't one the studio renders with and no `family` was sent |
 | POST | `/api/loras/upload` | multipart `file` (.safetensors) + `family`, `kind`, `name`, `triggerWord` → `Lora` |
 | POST | `/api/loras/train` | `LoraTrainRequest` → `Job` (type `lora_train`) |
 | PATCH/DELETE | `/api/loras/:id` | |
@@ -120,7 +120,7 @@ Engine semantics for `POST /api/generate`:
 | PATCH/DELETE | `/api/shots/:id` | |
 | POST | `/api/scenes/:id/shots/reorder` | `{shotIds: ID[]}` → `ProjectDetail` |
 | POST | `/api/shots/:id/duplicate` | → `Shot` |
-| GET | `/api/shots/:id/preview` | → `{angle: AngleSpec & {azimuthDeg, elevationDeg}, placements: ScreenPlacement[], keyframePrompt: string, motionPrompt: string, mode: 'compose'|'generate'}` (the auto prompts, for display) |
+| GET | `/api/shots/:id/preview` | → `{angle: AngleSpec & {azimuthDeg, elevationDeg}, placements: ScreenPlacement[], keyframePrompt: string, motionPrompt: string, mode: 'compose'|'generate', loraUse?: ShotLoraUse[]}` (the auto prompts, for display, and whether each of the shot's own LoRAs will be used) |
 | POST | `/api/shots/:id/keyframe` | → 202 `Job` |
 | POST | `/api/shots/:id/video` | → 202 `Job` (400 without a keyframe) |
 | POST | `/api/shots/:id/line` | → 202 `Job` (record the line in its speaker's voice; a PATCH of `dialogue`, `dialogueSpeakerId` or `characterIds` queues this automatically) |
@@ -174,13 +174,15 @@ The estimate counts reference images, frames and clips with rough minutes.
 | `get_project` | projects, or one project's scenes and shots with status and asset ids |
 | `create_storyboard` | the storyboard route above; `validate`, `idempotencyKey`, `projectId` or `newProject` |
 | `preview_shot` | `/api/shots/:id/preview` |
-| `update_shot`, `choose_take` | PATCH a shot (incl. `endKeyframeAssetId`, `videoModel`, `quality`); pick an earlier frame or clip |
+| `update_shot`, `choose_take` | PATCH a shot (incl. `endKeyframeAssetId`, `videoModel`, `quality`, `loras` by name; the answer's `loraUse` says which will be used); pick an earlier frame or clip |
+| `list_loras`, `import_lora` | the installed LoRAs and what each is made for; download one |
+| `generate_clip` | one clip outside any film, on the model its LoRAs are made for; `compare` renders it without and with them on one seed |
 | `generate_frames`, `animate_shots`, `export_film` | queue work; return job ids at once |
 | `wait_for_jobs` | long-poll ≤ 50 s; the model calls it again while `allDone` is false |
 | `cancel_job` | cancel |
 | `review_asset` | the contact sheet or downscaled image as image content |
 | `get_download_link` | the 15-minute link |
 
-No tool deletes anything or changes settings. The three long tools declare
+No tool deletes anything or changes settings. The long tools (`generate_*` for frames, clips and voices, `animate_shots`, `export_film`) declare
 `execution.taskSupport: "optional"`: a client that sends `params.task` gets an MCP Task that completes
 when the jobs finish (`tasks/get`, `tasks/result`); other clients get the job ids immediately.

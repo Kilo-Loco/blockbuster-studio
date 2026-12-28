@@ -281,17 +281,18 @@ libraryRoutes.post('/api/loras/import', async (c) => {
     filename: '',
     family: body.family ?? 'zimage',
     kind: body.kind ?? 'other',
+    triggerWord: body.triggerWord,
     source,
     sourceUrl: body.url,
     status: 'downloading',
   });
   emit({ type: 'lora', lora });
-  enqueue({
+  const job = enqueue({
     type: 'lora_download',
     title: `Download LoRA: ${lora.name}`,
-    params: { loraId: lora.id, url: body.url, family: body.family, kind: body.kind },
+    params: { loraId: lora.id, url: body.url, name: body.name, family: body.family, kind: body.kind, triggerWord: body.triggerWord },
   });
-  return c.json(lora);
+  return c.json({ ...lora, jobId: job.id });
 });
 
 libraryRoutes.post('/api/loras/upload', async (c) => {

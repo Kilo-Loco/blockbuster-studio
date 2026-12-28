@@ -407,6 +407,18 @@ export interface LoraImportRequest {
   family?: LoraFamily; // auto-detected from Civitai baseModel when possible
   kind?: LoraKind;
   name?: string;
+  /** Overrides the trigger word Civitai lists; the only source of one for other URLs. */
+  triggerWord?: string;
+}
+
+/** What one of a shot's own LoRAs will do when the shot renders (GET /api/shots/:id/preview). */
+export interface ShotLoraUse {
+  loraId: ID;
+  name: string;
+  strength: number;
+  /** What the LoRA will act on; null: it will be left out, and `note` says why. */
+  usedFor: 'frame' | 'clip' | null;
+  note?: string;
 }
 
 // ───────────────────────────── Projects / storyboard ─────────────────────────────

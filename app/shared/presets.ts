@@ -1,4 +1,4 @@
-import type { AspectRatio, CameraMoveId, Distance, ShotSize, TimeOfDay, VideoModelId, VideoQuality } from './types';
+import type { AspectRatio, CameraMoveId, Distance, LoraFamily, ShotSize, TimeOfDay, VideoModelId, VideoQuality } from './types';
 
 /** Every aspect a film or render can use. AspectRatio is derived from this list. */
 export const ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '1.91:1', '4:5', '2:3'] as const;
@@ -58,6 +58,16 @@ export const VIDEO_SIZES: Record<VideoQuality, Record<AspectRatio, { width: numb
 
 /** Short names for the video models, as the UI and agents show them. */
 export const VIDEO_MODEL_LABEL: Record<VideoModelId, string> = { wan: 'Wan 2.2', minimax_h3: 'MiniMax H3', ltx_2_5: 'LTX-2.5' };
+
+/** The LoRA family each video model loads; it ignores every other family. */
+export const VIDEO_LORA_FAMILY: Record<VideoModelId, LoraFamily> = { wan: 'wan22', minimax_h3: 'minimax_h3', ltx_2_5: 'ltx2' };
+export const LORA_FAMILY_LABEL: Record<LoraFamily, string> = {
+  zimage: 'Z-Image',
+  qwen_edit: 'Qwen Edit',
+  wan22: VIDEO_MODEL_LABEL.wan,
+  minimax_h3: VIDEO_MODEL_LABEL.minimax_h3,
+  ltx2: VIDEO_MODEL_LABEL.ltx_2_5,
+};
 
 export const WAN_FPS = 16;
 /** Clip lengths offered per video model. Wan 2.2 tops out at 121 frames (~7.5 s at 16 fps);
