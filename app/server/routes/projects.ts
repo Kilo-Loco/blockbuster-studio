@@ -5,6 +5,7 @@ import {
   characters as charactersRepo,
   jobs as jobsRepo,
   locations as locationsRepo,
+  loras as lorasRepo,
   projects as projectsRepo,
   scenes as scenesRepo,
   shots as shotsRepo,
@@ -15,7 +16,8 @@ import { enqueue } from '../pipeline/queue';
 import { withStatusUrl } from '../pipeline/wait';
 import { checkStoryboard, rememberResponse, rememberedResponse, storyboardEnvFrom, writeStoryboard, type StoryboardEnv } from '../storyboard';
 
-import { buildShotPlan, type ShotContext } from '../pipeline/prompts';
+import { buildShotPlan, resolveMotionLoras, type ShotContext } from '../pipeline/prompts';
+import { describeLoraUse, shotClipModel } from '../loras/usage';
 import { currentVideoModel, getSystemInfo, isEngineAvailable, isVoiceReady } from '../system';
 import { queueLine, queueProjectVoices } from '../voice/lines';
 import { aimCamera, completeBlocking, defaultLocationMap, placeCamera } from '../../shared/camera';
@@ -361,12 +363,18 @@ export function projectsRoutes(comfy: ComfyClient) {
     try {
       const ctx = await shotContextFor(shot, comfy);
       const plan = buildShotPlan(ctx);
+      const refs = shot.loras ?? [];
+      const lookup = new Map(refs.length ? lorasRepo.list().map((l) => [l.id, l]) : []);
+      const loraUse = refs.length
+        ? describeLoraUse({ refs, lookup, frameMode: plan.mode, clipModel: await shotClipModel(comfy, ctx.scene, shot, resolveMotionLoras(ctx, lookup)), keyframePrompt: plan.keyframePrompt, motionPrompt: plan.motionPrompt })
+        : undefined;
       return c.json({
         angle: plan.angle,
         placements: plan.placements,
         keyframePrompt: plan.keyframePrompt,
         motionPrompt: plan.motionPrompt,
         mode: plan.mode,
+        loraUse,
       });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);

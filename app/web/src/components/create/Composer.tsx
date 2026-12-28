@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import type { AngleSpec, AspectRatio, Asset, EngineId, GenerateRequest, Lora, LoraFamily, VideoModelId } from '@shared/types';
-import { ASPECTS, CAMERA_MOVES, PERFORM_ASPECTS, aspectParts, VIDEO_MIN_PER_SEC, clipMinutes, durationsFor, nearestDuration } from '@shared/presets';
+import { ASPECTS, CAMERA_MOVES, PERFORM_ASPECTS, aspectParts, VIDEO_LORA_FAMILY, VIDEO_MIN_PER_SEC, clipMinutes, durationsFor, nearestDuration } from '@shared/presets';
 import { api, ApiClientError, mediaUrl } from '../../lib/api';
 import { toast, useComposerStore, type ComposerMode } from '../../lib/store';
 import { useEngineState } from '../../hooks/useEngineState';
@@ -60,8 +60,6 @@ function estimateLabel(mode: ComposerMode, quality: 'fast' | 'hd', videoModel?: 
   if (mode === 'perform') return '~4 min per 5 s';
   return '~2s';
 }
-
-const VIDEO_LORA_FAMILY: Record<VideoModelId, LoraFamily> = { wan: 'wan22', minimax_h3: 'minimax_h3', ltx_2_5: 'ltx2' };
 
 function loraFamilyFor(mode: ComposerMode, videoModel?: VideoModelId | null): LoraFamily | undefined {
   if (mode === 'image') return 'zimage';
