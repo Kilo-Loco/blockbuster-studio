@@ -132,9 +132,9 @@ const clipMemory = async (comfy: ComfyClient, model: VideoModel, quality: VideoQ
   model !== 'wan' && quality === 'hd' ? (await comfy.systemStats()).vramTotalMB : undefined;
 
 /** Exact length of the LTX-2.5 clip renderClip makes, so a soundtrack can be cut to match it. */
-export async function ltxClipSeconds(comfy: ComfyClient, durationSec: number, quality: VideoQuality): Promise<number> {
+export async function ltxClipSeconds(comfy: ComfyClient, durationSec: number, quality: VideoQuality, guided = false): Promise<number> {
   const vramTotalMB = await clipMemory(comfy, 'ltx_2_5', quality);
-  return ltxFramesForDuration(clampDuration(durationSec, 'ltx_2_5', { quality, vramTotalMB })) / LTX_FPS;
+  return ltxFramesForDuration(clampDuration(durationSec, 'ltx_2_5', { quality, vramTotalMB, guided })) / LTX_FPS;
 }
 
 /** Queue one clip and wait for it. `onProgress` gets 0..1. */

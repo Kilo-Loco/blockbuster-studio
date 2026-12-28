@@ -31,13 +31,14 @@ import { sceneCastIds } from './reference_sheet';
 import { durationsFor } from '../../shared/presets';
 
 /** LTX-2.5 lip sync: the shot's current recorded line as a clip-length WAV in ComfyUI's input folder, or
- *  undefined (no line, out of date, or no ffmpeg), in which case LTX voices the line itself. */
-async function lineAudioForLtx(comfy: ComfyClient, shot: Shot, cast: Character[]): Promise<string | undefined> {
+ *  undefined (no line, out of date, or no ffmpeg), in which case LTX voices the line itself. `guided` mirrors
+ *  the render: a clip following a previs, control video or reference sheet caps at 10 s. */
+async function lineAudioForLtx(comfy: ComfyClient, shot: Shot, cast: Character[], guided = false): Promise<string | undefined> {
   if (!shot.dialogueAudioAssetId || lineState(shot, cast) !== 'ready' || !(await hasFfmpeg())) return undefined;
   const line = assetsRepo.get(shot.dialogueAudioAssetId);
   if (!line) return undefined;
   // Lip-synced shots render in HD (see below).
-  const clipSec = await ltxClipSeconds(comfy, shot.durationSec, 'hd');
+  const clipSec = await ltxClipSeconds(comfy, shot.durationSec, 'hd', guided);
   const wav = await lineForClip(assetDiskPath(line), clipSec);
   return comfy.uploadImage(wav, `line_${shot.id}.wav`);
 }
@@ -425,7 +426,9 @@ registerRunner('shot_video', async (job, ctx) => {
     const seed = seedForClip;
     const model = await pickVideoModel(ctx.comfy, { loras: motionLoras, textOnly: false, prefer: shot.videoModel });
     if (!model) throw new Error('No video model is installed on this pod');
-    const audioFile = model === 'ltx_2_5' ? await lineAudioForLtx(ctx.comfy, shot, characters) : undefined;
+    // Mirror the render's clipping: a previs, control video or scene reference sheet caps LTX-2.5 at 10 s.
+    const guided = project.mode === 'previs' || Boolean(shot.controlVideoAssetId) || hasScenePrevis;
+    const audioFile = model === 'ltx_2_5' ? await lineAudioForLtx(ctx.comfy, shot, characters, guided) : undefined;
     // Shots render at 'fast' (see ARCHITECTURE.md GPU policy), except lip-synced ones: the mouth is where
     // lip sync is judged, and at 832x512 it's a few pixels wide (HD looked clearly better on a 4090 close-up).
     const quality = audioFile ? 'hd' : (shot.quality ?? 'fast');
