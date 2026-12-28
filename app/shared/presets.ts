@@ -71,16 +71,21 @@ export const LORA_FAMILY_LABEL: Record<LoraFamily, string> = {
 
 export const WAN_FPS = 16;
 /** Clip lengths offered per video model. Wan 2.2 tops out at 121 frames (~7.5 s at 16 fps);
- *  MiniMax H3 is trained for 4–15 s; LTX-2.5 renders 24 fps on an 8k+1 frame grid. */
+ *  MiniMax H3 is trained for 4–15 s; LTX-2.5 renders 24 fps on an 8k+1 frame grid, up to the 20 s its own
+ *  duration predictor is capped at. */
 export const VIDEO_DURATIONS: Record<VideoModelId, readonly number[]> = {
   wan: [2, 3, 4, 5, 6, 7],
   minimax_h3: [4, 5, 6, 8, 10, 12, 15],
-  ltx_2_5: [4, 5, 6, 8, 10],
+  ltx_2_5: [4, 5, 6, 8, 10, 15, 20],
 };
 
+/** Longest LTX-2.5 clip guided by a previs, control video or reference sheet: the guide frames add memory, and
+ *  longer ones haven't been measured. */
+const LTX_GUIDED_MAX_SEC = 10;
+
 /** Longest HD clip on a 24 GB card, per model; longer HD clips need ≥ 30 GB (docs/research/2026-09-model-review.md).
- *  H3: 1280×736 fits 10 s, a 15 s clip peaked at 29 GB. LTX-2.5 renders its full 4–10 s range in HD on a 4090. */
-export const HD_MAX_SEC_24GB: Partial<Record<VideoModelId, number>> = { minimax_h3: 10 };
+ *  H3: 1280×736 fits 10 s, a 15 s clip peaked at 29 GB. LTX-2.5 HD is measured up to 10 s on a 4090. */
+export const HD_MAX_SEC_24GB: Partial<Record<VideoModelId, number>> = { minimax_h3: 10, ltx_2_5: 10 };
 const LONG_HD_MIN_VRAM_MB = 30_000;
 
 /** MiniMax H3 Ref2VA at HD with a reference video attached: 5 s fits 32 GB; 9–11 s ran out of memory in the
@@ -99,10 +104,12 @@ export interface DurationContext {
   quality?: VideoQuality;
   /** GPU memory; unknown counts as 24 GB. */
   vramTotalMB?: number;
+  /** The clip follows a previs, control video or reference sheet. */
+  guided?: boolean;
 }
 
 export function durationsFor(model: VideoModelId | null | undefined, ctx: DurationContext = {}): readonly number[] {
-  const all = VIDEO_DURATIONS[model ?? 'wan'];
+  const all = VIDEO_DURATIONS[model ?? 'wan'].filter((d) => !(ctx.guided && model === 'ltx_2_5') || d <= LTX_GUIDED_MAX_SEC);
   const hdMax = model ? HD_MAX_SEC_24GB[model] : undefined;
   if (hdMax && ctx.quality === 'hd' && (ctx.vramTotalMB ?? 0) < LONG_HD_MIN_VRAM_MB) return all.filter((d) => d <= hdMax);
   return all;

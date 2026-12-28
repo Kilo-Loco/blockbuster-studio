@@ -172,7 +172,9 @@ describe('LoRAs over MCP', () => {
     expect(await err({ loras: [{ lora: 'Ink look' }] })).toContain('not video');
     expect(await err({ loras: [{ lora: 'Serpentine' }, { lora: 'Wan push' }] })).toContain('different video models');
     expect(await err({ loras: [{ lora: 'Serpentine' }], videoModel: 'wan' })).toContain('made for LTX-2.5');
-    expect(await err({ loras: [{ lora: 'Serpentine' }], durationSec: 30 })).toContain('4-10 s');
+    expect(await err({ loras: [{ lora: 'Serpentine' }], durationSec: 30 })).toContain('4-20 s');
+    // HD past 10 s needs about 32 GB; the test GPU has less.
+    expect(await err({ loras: [{ lora: 'Serpentine' }], durationSec: 15, quality: 'hd' })).toContain('4-10 s');
     expect(await err({ compare: true })).toContain('at least one LoRA');
     expect(await err({ endImageAssetId: 'x' })).toContain('startImageAssetId');
     expect(sent).toHaveLength(0);

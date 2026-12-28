@@ -127,6 +127,16 @@ export function buildClipWorkflow(model: VideoModel, req: ClipRequest, wanT2VIns
   return { workflow: buildWanT2V(common), fps: WAN_FPS };
 }
 
+/** GPU memory, read only when it can shorten the clip (HD on LTX-2.5 and MiniMax H3). */
+const clipMemory = async (comfy: ComfyClient, model: VideoModel, quality: VideoQuality) =>
+  model !== 'wan' && quality === 'hd' ? (await comfy.systemStats()).vramTotalMB : undefined;
+
+/** Exact length of the LTX-2.5 clip renderClip makes, so a soundtrack can be cut to match it. */
+export async function ltxClipSeconds(comfy: ComfyClient, durationSec: number, quality: VideoQuality, guided = false): Promise<number> {
+  const vramTotalMB = await clipMemory(comfy, 'ltx_2_5', quality);
+  return ltxFramesForDuration(clampDuration(durationSec, 'ltx_2_5', { quality, vramTotalMB, guided })) / LTX_FPS;
+}
+
 /** Queue one clip and wait for it. `onProgress` gets 0..1. */
 export async function renderClip(
   comfy: ComfyClient,
@@ -135,7 +145,7 @@ export async function renderClip(
   onProgress: (frac: number) => void,
 ): Promise<ClipResult> {
   const av = model === 'wan' && !req.startImage ? await computeFileAvailability(comfy) : undefined;
-  const vramTotalMB = model !== 'wan' && req.quality === 'hd' ? (await comfy.systemStats()).vramTotalMB : undefined;
+  const vramTotalMB = await clipMemory(comfy, model, req.quality);
   const { workflow, fps } = buildClipWorkflow(model, { vramTotalMB, ...req }, av?.wan_t2v ?? true);
   const promptId = await comfy.queuePrompt(workflow);
   await comfy.waitFor(promptId, workflow, onProgress);

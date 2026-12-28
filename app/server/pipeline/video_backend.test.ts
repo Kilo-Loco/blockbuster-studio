@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ENGINE_FILES, H3_FILES, LTX_FILES, LTX_INGREDIENTS_FILES, MODEL_FILES, buildLtxIc, buildWanVace, h3FramesForDuration, ltxFramesForDuration, ltxKeyframeFrameIdx } from '../comfy/workflows';
 import type { ComfyClient } from '../comfy/client';
-import { buildClipWorkflow, gridSize, pickVideoModel } from './video_backend';
+import { buildClipWorkflow, gridSize, ltxClipSeconds, pickVideoModel } from './video_backend';
 import { ASPECTS, aspectParts, clampDuration, durationsFor, nearestDuration } from '../../shared/presets';
 import { resolveVideoModel, type FileAvailability } from '../system';
 import type { ModelGroupStatus } from '../../shared/types';
@@ -137,8 +137,8 @@ describe('LTX-2.5 geometry', () => {
 });
 
 describe('clip lengths per video model', () => {
-  it('offers 2–7 s for Wan, 4–15 s for MiniMax H3 and 4–10 s for LTX-2.5', () => {
-    expect(durationsFor('ltx_2_5')).toEqual([4, 5, 6, 8, 10]);
+  it('offers 2–7 s for Wan, 4–15 s for MiniMax H3 and 4–20 s for LTX-2.5', () => {
+    expect(durationsFor('ltx_2_5')).toEqual([4, 5, 6, 8, 10, 15, 20]);
     expect(durationsFor('wan')).toEqual([2, 3, 4, 5, 6, 7]);
     expect(durationsFor(null)).toEqual(durationsFor('wan'));
     expect(durationsFor('minimax_h3')[0]).toBe(4);
@@ -162,9 +162,19 @@ describe('clip lengths per video model', () => {
     expect(nearestDuration(15, 'minimax_h3', { quality: 'hd' })).toBe(10);
   });
 
-  it('offers LTX-2.5 HD up to 10 s on a 24 GB card (measured on a 4090)', () => {
+  it('limits LTX-2.5 HD to 10 s below 30 GB, and guided clips to 10 s everywhere', () => {
     expect(durationsFor('ltx_2_5', { quality: 'hd', vramTotalMB: 24_564 }).at(-1)).toBe(10);
-    expect(durationsFor('ltx_2_5', { quality: 'fast' }).at(-1)).toBe(10);
+    expect(durationsFor('ltx_2_5', { quality: 'hd', vramTotalMB: 32_607 }).at(-1)).toBe(20);
+    expect(durationsFor('ltx_2_5', { quality: 'fast', vramTotalMB: 24_564 }).at(-1)).toBe(20);
+    expect(durationsFor('ltx_2_5', { quality: 'fast', vramTotalMB: 32_607, guided: true }).at(-1)).toBe(10);
+    expect(durationsFor('minimax_h3', { guided: true }).at(-1)).toBe(15);
+  });
+
+  it('cuts an LTX-2.5 soundtrack to the clip the GPU can render', async () => {
+    const gpu = (vramTotalMB: number) => ({ systemStats: async () => ({ vramTotalMB }) }) as unknown as ComfyClient;
+    expect(await ltxClipSeconds(gpu(24_564), 20, 'hd')).toBeCloseTo(10, 0);
+    expect(await ltxClipSeconds(gpu(32_607), 20, 'hd')).toBeCloseTo(20, 0);
+    expect(await ltxClipSeconds(gpu(24_564), 20, 'fast')).toBeCloseTo(20, 0);
   });
 
   it('clamps and snaps stored durations from the other model', () => {
