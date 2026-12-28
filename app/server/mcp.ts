@@ -428,7 +428,8 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       if (!shot.loras?.length) return text(shot);
       // The change is saved by now, so a failing check must not read as a failed update.
       const use = await call<{ loraUse?: ShotLoraUse[] }>('GET', `/api/shots/${encodeURIComponent(shotId)}/preview`).catch(() => undefined);
-      return text({ ...shot, loraUse: use?.loraUse ?? 'Saved, but it could not be checked; call preview_shot.' });
+      if (use?.loraUse) return text({ ...shot, loraUse: use.loraUse });
+      return text({ ...shot, loraUse: [], loraUseNote: 'Saved, but it could not be checked; call preview_shot.' });
     },
   );
 
@@ -603,6 +604,9 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       },
     },
     async ({ url, name, madeFor, kind, triggerWord }) => {
+      const u = new URL(url);
+      const loopback = u.hostname === 'localhost' || u.hostname === '::1' || /^127\./.test(u.hostname);
+      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) throw new ToolError('Only https URLs are allowed (http only for loopback); the file is loaded as a LoRA, so it must not be served unverifiably over plaintext.');
       if (!madeFor && detectSourceFromUrl(url) !== 'civitai') throw new ToolError('Pass madeFor: only Civitai says which model a LoRA is made for. Check the page the file comes from.');
       const lora = await call<Lora & { jobId: string }>('POST', '/api/loras/import', { url, name, family: madeFor, kind, triggerWord });
       return text({ loraId: lora.id, jobId: lora.jobId, next: 'Call wait_for_jobs with this jobId, then list_loras for its name, trigger word and the model it is made for.' });
