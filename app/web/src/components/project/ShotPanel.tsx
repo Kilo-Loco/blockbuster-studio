@@ -181,6 +181,12 @@ export function ShotPanel({
   // A previs scene's shots don't need the manual-keyframe controls (camera, prompts, LoRAs, references…) —
   // the previs already sets the camera and timing. They're still reachable under "More options".
   const isPrevis = project.mode === 'previs';
+  // A recorded line renders in HD on LTX-2.5 (lip sync), whatever the shot's quality says.
+  const durationCtx = {
+    quality: shot.dialogueAudioAssetId && system?.videoModel === 'ltx_2_5' ? ('hd' as const) : (shot.quality ?? 'fast'),
+    vramTotalMB: system?.comfy.vramTotalMB,
+    guided: isPrevis || !!shot.controlVideoAssetId || !!(scene.previsAssetId && scene.referenceSheetAssetId),
+  };
   const [showMore, setShowMore] = useState(false);
 
   const [action, setAction] = useState(shot.action);
@@ -412,8 +418,8 @@ export function ShotPanel({
             <span className="text-xs font-medium text-[var(--color-ink-2)]">Duration</span>
             <Segmented
               size="sm"
-              options={durationsFor(system?.videoModel, { quality: 'fast' }).map((d) => ({ value: String(d), label: `${d}s` }))}
-              value={String(nearestDuration(shot.durationSec, system?.videoModel, { quality: 'fast' }))}
+              options={durationsFor(system?.videoModel, durationCtx).map((d) => ({ value: String(d), label: `${d}s` }))}
+              value={String(nearestDuration(shot.durationSec, system?.videoModel, durationCtx))}
               onChange={(v) => patch.mutate({ durationSec: Number(v) })}
             />
           </div>

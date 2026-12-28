@@ -96,7 +96,7 @@ export function Composer() {
   const visibleModeOptions = MODE_OPTIONS.filter((o) => anyEnabled(MODE_ENGINES[o.value]));
 
   const family = loraFamilyFor(mode, system?.videoModel);
-  // Clip lengths depend on the video model (Wan 2–7 s, MiniMax H3 4–15 s, LTX-2.5 4–10 s) and, for HD, on GPU memory.
+  // Clip lengths depend on the video model (Wan 2–7 s, MiniMax H3 4–15 s, LTX-2.5 4–20 s) and, for HD, on GPU memory.
   const durationCtx = { quality: composer.quality, vramTotalMB: system?.comfy.vramTotalMB };
   const durationOptions = durationsFor(system?.videoModel, durationCtx).map((d) => ({ value: String(d), label: `${d}s` }));
   useEffect(() => {

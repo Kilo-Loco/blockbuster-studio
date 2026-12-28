@@ -41,7 +41,7 @@ export function LineVoice({ shot, characters, onPatch }: { shot: Shot; character
 
   const lineSec = line?.durationSec ? line.durationSec + LINE_START_SEC : undefined;
   const tooLong = state === 'ready' && lineSec !== undefined && lineSec > shot.durationSec;
-  const fitTo = lineSec !== undefined ? durationsFor(system?.videoModel, { quality: 'fast', vramTotalMB: system?.comfy.vramTotalMB }).find((d) => d >= lineSec) : undefined;
+  const fitTo = lineSec !== undefined ? durationsFor(system?.videoModel, { quality: system?.videoModel === 'ltx_2_5' ? 'hd' : 'fast', vramTotalMB: system?.comfy.vramTotalMB }).find((d) => d >= lineSec) : undefined;
 
   return (
     <div className="-mt-2 flex flex-col gap-2 rounded-lg border border-[var(--color-hairline)] bg-[var(--color-bg-2)]/40 p-2.5">

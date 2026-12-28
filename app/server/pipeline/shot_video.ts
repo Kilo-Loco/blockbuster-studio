@@ -13,7 +13,7 @@ import {
 import { emit } from '../events';
 import { VIDEO_SIZES, WAN_FPS, WAN_NEGATIVE, clampDuration, framesForDuration } from '../../shared/presets';
 import { lineState } from '../../shared/dialogue';
-import { pickVideoModel, renderClip } from './video_backend';
+import { ltxClipSeconds, pickVideoModel, renderClip } from './video_backend';
 import { assetDiskPath, compositeReferenceImages, fitImageToFrame, hasFfmpeg, prepareControlVideo, prepareReferenceVideo, resolveSeed, saveComfyOutput, toLoraFiles, uploadAssetToComfy } from './media';
 import { formatH3RefPrompt } from './h3_prompt';
 import { formatLtxPrompt } from './ltx_prompt';
@@ -36,8 +36,8 @@ async function lineAudioForLtx(comfy: ComfyClient, shot: Shot, cast: Character[]
   if (!shot.dialogueAudioAssetId || lineState(shot, cast) !== 'ready' || !(await hasFfmpeg())) return undefined;
   const line = assetsRepo.get(shot.dialogueAudioAssetId);
   if (!line) return undefined;
-  // Lip-synced shots render in HD (see below); LTX-2.5 has no HD length cap, so this is the shot's length.
-  const clipSec = ltxFramesForDuration(clampDuration(shot.durationSec, 'ltx_2_5', { quality: 'hd' })) / LTX_FPS;
+  // Lip-synced shots render in HD (see below).
+  const clipSec = await ltxClipSeconds(comfy, shot.durationSec, 'hd');
   const wav = await lineForClip(assetDiskPath(line), clipSec);
   return comfy.uploadImage(wav, `line_${shot.id}.wav`);
 }
@@ -321,7 +321,7 @@ registerRunner('shot_video', async (job, ctx) => {
       // videoModel picked LTX-2.5): the keyframe is the reference for identity and look, with sound.
       const quality = shot.quality ?? 'fast';
       const size = gridSize(quality, project.aspect, 64);
-      const sec = Math.min(clampDuration(shot.durationSec, 'ltx_2_5', { quality }), Math.max(1, controlAsset.durationSec ?? shot.durationSec));
+      const sec = Math.min(clampDuration(shot.durationSec, 'ltx_2_5', { quality, guided: true }), Math.max(1, controlAsset.durationSec ?? shot.durationSec));
       const length = ltxFramesForDuration(sec);
       const controlName = await ctx.comfy.uploadImage(
         await prepareControlVideo(assetDiskPath(controlAsset), { fps: LTX_FPS, width: size.width, height: size.height, frames: length }),

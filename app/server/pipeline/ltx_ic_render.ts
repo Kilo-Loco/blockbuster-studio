@@ -50,7 +50,7 @@ export async function prepareLtxIcRender(input: LtxIcRenderInput): Promise<LtxIc
   // stage 1 at half size, so the full size must be a multiple of 128 with a control video (16:9 hd -> 1280x768).
   const size = gridSize(quality, input.aspect, control && quality === 'hd' ? 128 : 64);
   const maxSec = control ? Math.max(1, control.asset.durationSec ?? input.durationSec) : Infinity;
-  const sec = Math.min(clampDuration(input.durationSec, 'ltx_2_5', { quality }), maxSec);
+  const sec = Math.min(clampDuration(input.durationSec, 'ltx_2_5', { quality, guided: true }), maxSec);
   const length = ltxFramesForDuration(sec);
 
   const controlVideo = control

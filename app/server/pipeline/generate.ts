@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ltxFramesForDuration } from '../comfy/workflows';
 import type { VideoModel } from './video_backend';
 import { registerRunner, type RunnerContext } from './queue';
 import { assets as assetsRepo } from '../db';
@@ -30,7 +29,7 @@ import { formatLtxPrompt } from './ltx_prompt';
 import { prepareLtxIcRender } from './ltx_ic_render';
 import { clampDuration, refVideoHdFit } from '../../shared/presets';
 import { CAMERA_MOVE_BY_ID, IMAGE_SIZES, VIDEO_SIZES, WAN_FPS, WAN_NEGATIVE, framesForDuration } from '../../shared/presets';
-import { pickVideoModel, renderClip, type ClipRequest, type ClipResult } from './video_backend';
+import { ltxClipSeconds, pickVideoModel, renderClip, type ClipRequest, type ClipResult } from './video_backend';
 import {
   assetDiskPath,
   compositeReferenceImages,
@@ -83,7 +82,7 @@ async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model
   if (model !== 'ltx_2_5') throw Object.assign(new Error('audioAssetId needs the LTX-2.5 video model'), { status: 400 });
   const asset = assetsRepo.get(req.audioAssetId);
   if (!asset || asset.kind !== 'audio') throw Object.assign(new Error('audioAssetId must be an audio asset'), { status: 400 });
-  const sec = clipSec ?? ltxFramesForDuration(clampDuration(req.durationSec ?? 5, 'ltx_2_5', { quality: req.quality ?? 'fast' })) / LTX_FPS;
+  const sec = clipSec ?? (await ltxClipSeconds(ctx.comfy, req.durationSec ?? 5, req.quality ?? 'fast'));
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-track-'));
   const out = path.join(dir, 'track.wav');
   try {
