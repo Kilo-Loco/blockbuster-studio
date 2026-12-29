@@ -1,11 +1,12 @@
 // 'character_refs' job: Z-Image "character sheet" images generated from the description.
 import { registerRunner } from './queue';
-import { characters as charactersRepo } from '../db';
+import { characters as charactersRepo, projectStyle } from '../db';
 import { emit } from '../events';
 import { buildZImage } from '../comfy/workflows';
 import { IMAGE_SIZES } from '../../shared/presets';
 import { resolveSeed, saveComfyOutput } from './media';
 import { SHEET_BACKDROP } from './character_sheets';
+import { isDrawnStyle } from './prompts';
 import type { AspectRatio } from '../../shared/types';
 
 registerRunner('character_refs', async (job, ctx) => {
@@ -15,7 +16,10 @@ registerRunner('character_refs', async (job, ctx) => {
   const characterId = String(params.characterId ?? '');
   const character = charactersRepo.get(characterId);
   if (!character) throw new Error('Character not found');
-  const prompt = params.prompt ?? `Full body photo of ${character.description}, standing, facing the camera, ${SHEET_BACKDROP}, sharp focus, photorealistic. No text, no labels, no graphics, single person only.`;
+  // Only a drawn look changes the reference: a photographic one is added to the frame itself.
+  const projectLook = projectStyle(job.projectId)?.prompt;
+  const style = isDrawnStyle(projectLook) ? projectLook : undefined;
+  const prompt = params.prompt ?? `Full body ${style ? 'picture' : 'photo'} of ${character.description}, standing, facing the camera, ${SHEET_BACKDROP}, sharp focus, ${style || 'photorealistic'}. No text, no labels, no graphics, single person only.`;
   const count = Math.max(1, Math.min(8, params.count ?? 4));
   const size = IMAGE_SIZES[params.aspect ?? '1:1'];
   const seed = resolveSeed();

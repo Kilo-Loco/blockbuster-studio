@@ -20,13 +20,15 @@ import { detectSourceFromUrl } from './loras/import';
 import { hasTrigger, isVideoLora } from './loras/usage';
 import { resolveSeed } from './pipeline/media';
 import { CueSchema, SoundSchema } from './pipeline/sound';
-import type { Asset, Job, Lora, LoraRef, ProjectDetail, Shot, ShotLoraUse, SystemInfo, VideoModelId } from '../shared/types';
+import type { AspectRatio, Asset, Character, Job, Location, Lora, LoraRef, ProjectDetail, Shot, ShotLoraUse, Style, SystemInfo, VideoModelId } from '../shared/types';
 
 /** Calls the studio's own routes (app.request) with the given headers. */
 export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
 
 const INSTRUCTIONS = `Blockbuster Studio renders short films on this pod's GPU: storyboard frames (images), then clips (video), then an exported film.
-Workflow: studio_status → create_storyboard with validate=true, fix any errors, then again without validate → generate_frames → wait_for_jobs until done → review_asset on each frame → update_shot / generate_frames again for any that are wrong → animate_shots → wait_for_jobs → review_asset on each clip → generate_voices (every line spoken in its character's voice) → wait_for_jobs → export_film → wait_for_jobs → get_download_link.
+Workflow: studio_status → create_storyboard with validate=true, fix any errors, then again without validate → generate_frames → wait_for_jobs until done → review_asset on each frame → update_shot / generate_frames again for any that are wrong → build_storyboard_sheet, and show the user that page before rendering clips → animate_shots → wait_for_jobs → review_asset on each clip → generate_voices (every line spoken in its character's voice) → wait_for_jobs → export_film → wait_for_jobs → get_download_link.
+Pictures: generate_image makes any picture from text or from up to 3 reference pictures (put a character into a place, change a pose). Use it when a shot's own frame isn't good enough, then put the best take in the shot with choose_take keyframeAssetId. Send the user's own pictures with create_upload_link, cut one view or a face out of a sheet with crop_image, and attach the good ones with update_character and update_location before generate_frames, which uses them as references.
+Look: set newProject.style (or update_project style) for anything that isn't photographic, for example hand-drawn anime.
 Voices: give each speaking character a voice description in create_storyboard (characters[].voice) or with set_voice; generate_voices designs those voices, then renders the lines. With several characters in a shot, set update_shot dialogueSpeakerId to say who speaks.
 New characters: build_character makes a character from one chosen image (generate_character_looks renders candidates to pick from with review_asset, or use any uploaded photo): its sheets, a varied training set and a LoRA, in one job. Characters created by create_storyboard get plain reference images instead; build them when a character matters.
 Previs-driven scenes (proven for identity + camera fidelity): once a scene has an uploaded Blender previs (set with update_scene previsAssetId, optionally previsDepthAssetId and previsCuts), call generate_character_sheets for its cast, then build_reference_sheet for the scene, then animate_shots as usual — shots in that scene render from the previs + sheet automatically (LTX-2.5), skipping the need for per-shot keyframes.
@@ -146,11 +148,26 @@ function shotSummary(detail: ProjectDetail) {
 
 function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<T>) {
   /** A character by id or (case-insensitive) name, or a ToolError listing the ones that exist. */
-  async function findCharacter(nameOrId: string): Promise<{ id: string; name: string; kind?: 'person' | 'prop' }> {
-    const all = await call<{ id: string; name: string; kind?: 'person' | 'prop' }[]>('GET', '/api/characters');
+  async function findCharacter(nameOrId: string): Promise<Character> {
+    const all = await call<Character[]>('GET', '/api/characters');
     const match = all.find((c) => c.id === nameOrId) ?? all.find((c) => c.name.toLowerCase() === nameOrId.trim().toLowerCase());
     if (!match) throw new ToolError(`No character or prop "${nameOrId}". Characters: ${all.map((c) => c.name).join(', ') || 'none'}`);
     return match;
+  }
+
+  /** Throws unless every id is an image asset. */
+  async function requireImages(ids: (string | undefined)[]): Promise<void> {
+    for (const id of ids) {
+      if (id && (await call<Asset>('GET', `/api/assets/${encodeURIComponent(id)}`)).kind !== 'image') throw new ToolError(`Asset ${id} is not an image.`);
+    }
+  }
+
+  /** The id of the saved style with this wording, made if there is none; null for an empty one (no style). */
+  async function styleIdFor(prompt: string, projectName: string): Promise<string | null> {
+    const wanted = prompt.trim();
+    if (!wanted) return null;
+    const existing = (await call<Style[]>('GET', '/api/styles')).find((s) => s.prompt === wanted && !s.loraId);
+    return (existing ?? (await call<Style>('POST', '/api/styles', { name: `${projectName} look`, prompt: wanted }))).id;
   }
 
   /** LoRAs by id or (case-insensitive) name, as refs plus their records; a ToolError when one can't be used. */
@@ -193,7 +210,7 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     'studio_status',
     {
       title: 'Studio status',
-      description: 'GPU, whether the render engine is up, which video model is installed and the clip lengths it accepts, model downloads still running, and how many jobs are queued. Call this first.',
+      description: 'GPU, whether the render engine is up, which picture engines (engines: zimage, qwen_edit) and video model are installed and the clip lengths it accepts, model downloads still running, and how many jobs are queued. Call this first.',
       annotations: { readOnlyHint: true },
     },
     async () => {
@@ -209,10 +226,12 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
             ? 'MiniMax H3 (renders dialogue as speech)'
             : info.videoModel === 'ltx_2_5'
               ? 'LTX-2.5 (renders dialogue as speech)'
-              : 'Wan 2.2 (silent)',
+              : info.videoModel === 'wan'
+                ? 'Wan 2.2 (silent)'
+                : 'none (this pod makes pictures only)',
         videoModels: info.videoModels,
         voices: info.voice === 'ready' ? 'ready (Qwen3-TTS)' : info.voice,
-        clipSeconds: durationsFor(info.videoModel, { quality: 'fast', vramTotalMB: info.comfy.vramTotalMB }),
+        clipSeconds: info.videoModel && durationsFor(info.videoModel, { quality: 'fast', vramTotalMB: info.comfy.vramTotalMB }),
         engines: info.engines,
         downloading: info.models.filter((m) => m.enabled && !m.ready).map((m) => ({ model: m.label, percent: m.totalBytes ? Math.round((100 * m.downloadedBytes) / m.totalBytes) : 0 })),
         gpuProblem: info.gpuCheck && !info.gpuCheck.ok ? info.gpuCheck.error ?? 'CUDA unavailable: terminate this pod and deploy again' : undefined,
@@ -349,6 +368,7 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
           .object({
             name: z.string().min(1),
             aspect: z.enum(ASPECTS).default('16:9'),
+            style: z.string().max(1000).optional().describe('The look of every picture and clip, e.g. "hand-drawn 2D anime, clean black ink outlines, flat cel shading". Frames are photorealistic unless this names a drawn or animated look'),
             mode: z.enum(['previs', 'script']).optional().describe("'previs': the guided scene flow (a Blender previs drives camera/timing). 'script' (default): plan shots from this storyboard/script directly."),
           })
           .optional()
@@ -365,13 +385,14 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
         const info = await getSystemInfo(comfy);
         const t = new Date().toISOString();
         const draft = { id: 'new', name: newProject!.name, logline: '', aspect: newProject!.aspect, script: '', createdAt: t, updatedAt: t };
-        const { plan: _p, resolved: _r, ...report } = checkStoryboard(draft, plan, storyboardEnvFrom(info));
+        const { plan: _p, resolved: _r, ...report } = checkStoryboard(draft, plan, { ...storyboardEnvFrom(info), stylePrompt: newProject!.style?.trim() || undefined });
         return text(report);
       }
       // A retry with the same key must not make a second project (the storyboard's own key is per project).
       let id = projectId ?? (idempotencyKey ? rememberedNewProject(idempotencyKey) : undefined);
       if (!id) {
-        id = (await call<{ id: string }>('POST', '/api/projects', { name: newProject!.name, aspect: newProject!.aspect, mode: newProject!.mode, logline: plan.logline ?? '' })).id;
+        const styleId = newProject!.style ? await styleIdFor(newProject!.style, newProject!.name) : undefined;
+        id = (await call<{ id: string }>('POST', '/api/projects', { styleId, name: newProject!.name, aspect: newProject!.aspect, mode: newProject!.mode, logline: plan.logline ?? '' })).id;
         if (idempotencyKey) rememberNewProject(idempotencyKey, id);
       }
       const res = await callRaw('POST', `/api/projects/${encodeURIComponent(id)}/storyboard${validate ? '?validate=1' : ''}`, plan, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
@@ -396,7 +417,7 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
         dialogueSpeakerId: z.string().optional().describe("Character id of who says the line, when several are in the shot"),
         shotSize: ShotSchema.shape.shotSize.unwrap().optional(),
         cameraMove: ShotSchema.shape.cameraMove.unwrap().optional(),
-        durationSec: z.number().int().optional(),
+        durationSec: z.number().min(0.5).optional().describe('Seconds on screen; shorter than the video model makes is a fast cut, trimmed on export'),
         keyframePrompt: z.string().optional().describe('Empty string returns to the auto-built prompt'),
         motionPrompt: z.string().optional().describe('Empty string returns to the auto-built prompt'),
         keyframeMode: z.enum(['auto', 'compose', 'generate']).optional(),
@@ -453,25 +474,34 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     {
       title: 'Update project',
       description:
-        "Sets a project's mode and export options. mode: 'previs' (the guided scene flow — a Blender previs drives camera/timing) or 'script' (plan shots directly; default). grade: 'none' (default) or 'film' (a gentle warm, cinematic color grade). upscale: 'none' (default) or '4k' (upscales the finished film with SeedVR2 at export time; slow, about 5 minutes of GPU time per second of film, so only turn it on for the final export — needs the 4K upscaler models, studio_status engines.upscale_4k).",
+        "Sets a project's look (style), mode and export options. mode: 'previs' (the guided scene flow — a Blender previs drives camera/timing) or 'script' (plan shots directly; default). grade: 'none' (default) or 'film' (a gentle warm, cinematic color grade). upscale: 'none' (default) or '4k' (upscales the finished film with SeedVR2 at export time; slow, about 5 minutes of GPU time per second of film, so only turn it on for the final export — needs the 4K upscaler models, studio_status engines.upscale_4k).",
       inputSchema: {
         projectId: z.string(),
         mode: z.enum(['previs', 'script']).optional(),
         grade: z.enum(['none', 'film']).optional(),
         upscale: z.enum(['none', '4k']).optional(),
+        style: z.string().max(1000).optional().describe('The look of every picture and clip rendered from now on, e.g. "hand-drawn 2D anime, clean black ink outlines, flat cel shading". Frames are photorealistic unless it names a drawn or animated look. Empty string removes it'),
       },
     },
-    async ({ projectId, ...patch }) => text(await call('PATCH', `/api/projects/${encodeURIComponent(projectId)}`, patch)),
+    async ({ projectId, style, ...patch }) => {
+      const url = `/api/projects/${encodeURIComponent(projectId)}`;
+      if (style === undefined) return text(await call('PATCH', url, patch));
+      const { project } = await call<ProjectDetail>('GET', url);
+      return text({ ...(await call<object>('PATCH', url, { ...patch, styleId: await styleIdFor(style, project.name) })), style: style.trim() || undefined });
+    },
   );
 
   server.registerTool(
     'choose_take',
     {
       title: 'Choose take',
-      description: "Make an earlier frame or clip the shot's current one (get_project shows how many other takes a shot has; their asset ids are in the asset list for the shot).",
+      description: "Make another frame or clip the shot's current one: an earlier take, or any image asset (from generate_image, crop_image or an upload) as its frame. The one it replaces is kept as another take.",
       inputSchema: { shotId: z.string(), keyframeAssetId: z.string().optional(), videoAssetId: z.string().optional() },
     },
-    async ({ shotId, keyframeAssetId, videoAssetId }) => text(await call('POST', `/api/shots/${encodeURIComponent(shotId)}/select`, { keyframeAssetId, videoAssetId })),
+    async ({ shotId, keyframeAssetId, videoAssetId }) => {
+      await requireImages([keyframeAssetId]);
+      return text(await call('POST', `/api/shots/${encodeURIComponent(shotId)}/select`, { keyframeAssetId, videoAssetId }));
+    },
   );
 
   server.registerTool(
@@ -527,6 +557,31 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
   );
 
   server.registerTool(
+    'build_storyboard_sheet',
+    {
+      title: 'Build storyboard sheet',
+      description:
+        "Makes one captioned page showing a film's cast, locations and every shot's frame in order, and returns it to look at. For people to approve before clips are rendered; it is not a reference for the video model (that is build_reference_sheet). It uses pictures already rendered, so it is instant: call it again after redoing a frame.",
+      inputSchema: {
+        projectId: z.string(),
+        sceneId: z.string().optional().describe('Only this scene; needed for films of more than 24 shots'),
+      },
+    },
+    async ({ projectId, sceneId }) => {
+      const made = await call<{ asset: Asset; shots: number; missingFrames: number[] }>('POST', `/api/projects/${encodeURIComponent(projectId)}/storyboard-sheet`, { sceneId });
+      const bytes = Buffer.from(await (await callRaw('GET', `/media/${made.asset.file}`)).arrayBuffer());
+      const about = {
+        assetId: made.asset.id,
+        shots: made.shots,
+        missingFrames: made.missingFrames.length ? made.missingFrames : undefined,
+        next: `${bytes.length > 900_000 ? 'The page is too large to show here. ' : ''}Show the user the page (get_download_link) before animate_shots.`,
+      };
+      if (bytes.length > 900_000) return text(about);
+      return { content: [{ type: 'image', data: bytes.toString('base64'), mimeType: 'image/jpeg' }, ...text(about).content] };
+    },
+  );
+
+  server.registerTool(
     'generate_character_sheets',
     {
       title: 'Generate character sheets',
@@ -544,6 +599,80 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
         if ((match.kind ?? 'person') !== 'prop') jobs.push(await call<Job>('POST', `/api/characters/${encodeURIComponent(match.id)}/face`));
       }
       return text({ started: jobs.length, jobIds: jobs.map((j) => j.id), next: 'Call wait_for_jobs with these jobIds.', jobs: jobs.map(jobSummary) });
+    },
+  );
+
+  server.registerTool(
+    'crop_image',
+    {
+      title: 'Crop an image',
+      description:
+        'Cuts a region out of an image into a new, enlarged image asset and shows it: one view from a turnaround sheet, a face from a full-body picture, a prop from a scene. A reference with one clear subject keeps identity much better than a whole sheet. The original is kept.',
+      inputSchema: {
+        assetId: z.string(),
+        x: z.number().min(0).max(1).describe('Left edge as a fraction of the width'),
+        y: z.number().min(0).max(1).describe('Top edge as a fraction of the height'),
+        w: z.number().gt(0).max(1).describe('Width as a fraction'),
+        h: z.number().gt(0).max(1).describe('Height as a fraction'),
+        longSide: z.number().int().min(64).max(4096).default(1024).describe('Pixels on the long side of the result'),
+      },
+    },
+    async ({ assetId, ...box }) => {
+      const asset = await call<Asset>('POST', `/api/assets/${encodeURIComponent(assetId)}/crop`, box);
+      const res = await callRaw('GET', `/api/assets/${encodeURIComponent(asset.id)}/frames?n=1&width=512`);
+      if (!res.ok) return text({ assetId: asset.id, width: asset.width, height: asset.height });
+      return {
+        content: [
+          { type: 'image', data: Buffer.from(await res.arrayBuffer()).toString('base64'), mimeType: 'image/jpeg' },
+          { type: 'text', text: JSON.stringify({ assetId: asset.id, width: asset.width, height: asset.height }) },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'update_character',
+    {
+      title: 'Update a character',
+      description:
+        "Changes a character's or prop's name or description, or attaches pictures to it (from generate_image, crop_image or an upload). The first reference image is the one frames are composed from, so put a clean, single, full-body view first. create_storyboard makes new characters.",
+      inputSchema: {
+        character: z.string().describe('Character or prop name or id'),
+        name: z.string().min(1).optional(),
+        description: z.string().optional(),
+        referenceAssetIds: z.array(z.string()).max(20).optional().describe('Image assets, best first; replaces the current list (the pictures themselves are kept)'),
+        faceAssetId: z.string().optional().describe('Head-and-shoulders close-up, used on reference sheets'),
+        turnaroundAssetId: z.string().optional().describe('Front, side and back views on one image, used on reference sheets'),
+      },
+    },
+    async ({ character, faceAssetId, turnaroundAssetId, ...patch }) => {
+      const match = await findCharacter(character);
+      await requireImages([...(patch.referenceAssetIds ?? []), faceAssetId, turnaroundAssetId]);
+      const sheetAssets = faceAssetId || turnaroundAssetId ? { ...match.sheetAssets, ...(faceAssetId && { face: faceAssetId }), ...(turnaroundAssetId && { turnaround: turnaroundAssetId }) } : undefined;
+      return text(await call('PATCH', `/api/characters/${encodeURIComponent(match.id)}`, { ...patch, ...(sheetAssets && { sheetAssets }) }));
+    },
+  );
+
+  server.registerTool(
+    'update_location',
+    {
+      title: 'Update a location',
+      description:
+        "Changes a location's name or description, or sets its establishing image: the empty place, with nobody in it, that frames are composed into. A new establishing image also drops the camera angles made from the old one, so they are rendered again.",
+      inputSchema: {
+        location: z.string().describe('Location name or id'),
+        name: z.string().min(1).optional(),
+        description: z.string().optional(),
+        establishingAssetId: z.string().optional().describe('Image asset (from generate_image, crop_image or an upload)'),
+      },
+    },
+    async ({ location, ...patch }) => {
+      const all = await call<Location[]>('GET', '/api/locations');
+      const match = all.find((l) => l.id === location) ?? all.find((l) => l.name.toLowerCase() === location.trim().toLowerCase());
+      if (!match) throw new ToolError(`No location "${location}". Locations: ${all.map((l) => l.name).join(', ') || 'none'}`);
+      await requireImages([patch.establishingAssetId]);
+      const replaced = patch.establishingAssetId && patch.establishingAssetId !== match.establishingAssetId;
+      return text(await call('PATCH', `/api/locations/${encodeURIComponent(match.id)}`, { ...patch, ...(replaced && { angleViews: [] }) }));
     },
   );
 
@@ -709,6 +838,44 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       inputSchema: renderSchema,
     },
     renderStart('videos'),
+  );
+
+  longTool(
+    'generate_image',
+    {
+      title: 'Generate an image',
+      description:
+        `Renders pictures from a prompt, optionally from reference pictures: a character look, an empty location, a prop, or a finished frame for a shot. engine 'zimage' (default without references) draws from text; 'qwen_edit' (default with references) follows an instruction about 1-3 pictures, called "image 1", "image 2" in the prompt. References work best with one clear subject each, the background first. The asset ids are in the job's outputAssetIds: check them with review_asset, then use choose_take, update_character or update_location.`,
+      inputSchema: {
+        prompt: z.string().trim().min(1).describe('Plain sentences'),
+        referenceAssetIds: z.array(z.string()).max(3).default([]).describe('Image assets in order: image 1, image 2, …'),
+        engine: z.enum(['zimage', 'qwen_edit']).optional(),
+        aspect: z.enum(ASPECTS).default('16:9').describe('qwen_edit follows the shape of image 1 instead'),
+        count: z.number().int().min(1).max(4).default(1).describe('Takes with different seeds'),
+        seed: z.number().int().nonnegative().optional().describe('Default random; the answer says which was used'),
+        loras: z.array(loraArg).max(4).default([]).describe('Image LoRAs made for the engine (zimage or qwen_edit)'),
+        projectId: z.string().optional().describe('Keep the pictures with this project'),
+      },
+    },
+    async (args) => {
+      const a = args as {
+        prompt: string; referenceAssetIds: string[]; engine?: 'zimage' | 'qwen_edit';
+        aspect: AspectRatio; count: number; seed?: number; loras: LoraArg[]; projectId?: string;
+      };
+      const refs = a.referenceAssetIds;
+      const engine = a.engine ?? (refs.length ? 'qwen_edit' : 'zimage');
+      if (engine === 'zimage' && refs.length) throw new ToolError('zimage draws from text only. Use qwen_edit with reference images.');
+      if (engine === 'qwen_edit' && (refs.length < 1 || refs.length > 3)) throw new ToolError(`qwen_edit needs 1 to 3 reference images (got ${refs.length}).`);
+      const info = await call<SystemInfo>('GET', '/api/system');
+      if (!info.engines[engine]) throw new ToolError(`${engine} is not ready on this pod. studio_status shows downloads.`);
+      const picked = await resolveLoras(a.loras);
+      const wrong = picked.find((p) => p.lora.family !== engine);
+      if (wrong) throw new ToolError(`"${wrong.lora.name}" is made for ${LORA_FAMILY_LABEL[wrong.lora.family]}, so ${engine} can't use it.`);
+      await requireImages(refs);
+      const seed = resolveSeed(a.seed);
+      const job = await call<Job>('POST', '/api/generate', { engine, prompt: a.prompt, aspect: a.aspect, count: a.count, seed, loras: picked.map((p) => p.ref), inputAssetIds: refs.length ? refs : undefined, projectId: a.projectId });
+      return { jobs: [job], info: { engine, seed } };
+    },
   );
 
   longTool(
