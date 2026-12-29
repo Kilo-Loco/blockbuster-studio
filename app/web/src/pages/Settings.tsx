@@ -246,6 +246,15 @@ export default function SettingsPage() {
                       theirs, and videos you publish must be disclosed as AI-generated.
                     </p>
                   )}
+                  {m.id === 'sound' && (
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-ink-3)]">
+                      Powered by Stability AI. Its{' '}
+                      <a className="underline" href="https://stability.ai/community-license-agreement" target="_blank" rel="noreferrer">
+                        community license
+                      </a>{' '}
+                      is free under $1M annual revenue; commercial use requires registering with Stability AI.
+                    </p>
+                  )}
                   {!m.ready && m.enabled && (
                     <div className="mt-1.5">
                       <Progress value={pct} />

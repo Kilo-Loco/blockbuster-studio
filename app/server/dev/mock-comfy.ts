@@ -13,6 +13,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { MODEL_FILES } from '../comfy/workflows';
+import { toneWav } from './tone';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,6 +58,11 @@ const KNOWN_CLASS_TYPES = new Set([
   'EmptyHunyuanLatentVideo',
   'CreateVideo',
   'SaveVideo',
+  // Stable Audio 3 (sound effects)
+  'CheckpointLoaderSimple',
+  'EmptyLatentAudio',
+  'VAEDecodeAudio',
+  'SaveAudio',
   // Wan Animate 2 (Perform)
   'CLIPVisionLoader',
   'CLIPVisionEncode',
@@ -115,7 +121,7 @@ type ApiWorkflow = Record<string, ApiNode>;
 
 interface HistoryEntry {
   status: { completed: boolean; status_str: string };
-  outputs: Record<string, { images: Array<Record<string, unknown>> }>;
+  outputs: Record<string, { images?: Array<Record<string, unknown>>; audio?: Array<Record<string, unknown>> }>;
 }
 
 const history = new Map<string, HistoryEntry>();
@@ -286,6 +292,18 @@ async function produceSaveVideoOutputs(node: ApiNode, workflow: ApiWorkflow): Pr
   return [{ filename, subfolder, type: 'output', animated: [true] }];
 }
 
+/** SaveAudio: half a second of silence, then a tone (WAV bytes; the studio reads it with ffmpeg whatever the name). */
+async function produceSaveAudioOutputs(node: ApiNode, workflow: ApiWorkflow): Promise<Array<Record<string, unknown>>> {
+  const seconds = num(findNodeByClass(workflow, 'EmptyLatentAudio')?.inputs.seconds, 2);
+  const wav = toneWav('x'.repeat(Math.round(seconds * 14)));
+  wav.fill(0, 44, 44 + 24_000);
+  const subfolder = 'studio';
+  await fsp.mkdir(path.join(OUTPUT_DIR, subfolder), { recursive: true });
+  const filename = `${String(node.inputs.filename_prefix ?? 'studio/sound').replace(/\//g, '_')}_${crypto.randomUUID()}.flac`;
+  await fsp.writeFile(path.join(OUTPUT_DIR, subfolder, filename), wav);
+  return [{ filename, subfolder, type: 'output' }];
+}
+
 // ─────────────────────────────────────────── execution simulation ───────────────────────────────────────────
 
 async function runPrompt(promptId: string, workflow: ApiWorkflow, clientId: string) {
@@ -333,6 +351,10 @@ async function runPrompt(promptId: string, workflow: ApiWorkflow, clientId: stri
       const images = await produceSaveVideoOutputs(node, workflow);
       const entry = history.get(promptId);
       if (entry) entry.outputs[nodeId] = { images };
+    } else if (node.class_type === 'SaveAudio') {
+      const audio = await produceSaveAudioOutputs(node, workflow);
+      const entry = history.get(promptId);
+      if (entry) entry.outputs[nodeId] = { audio };
     }
   }
 
@@ -355,6 +377,7 @@ async function runPrompt(promptId: string, workflow: ApiWorkflow, clientId: stri
 
 // MOCK_MINIMAX=1 / MOCK_LTX=1 also "install" the opt-in MiniMax H3 / LTX-2.5 files.
 // MOCK_WAN_VACE=1 / MOCK_LTX_IC=1 "install" the opt-in Wan VACE-Fun / LTX-2.5 IC-LoRA files.
+// MOCK_SOUND=1 "installs" the opt-in Stable Audio 3 files.
 // MOCK_UPSCALE=1 adds the SeedVR2 node pack's nodes; 4K counts as installed once its two files exist in
 // MODELS_DIR/SEEDVR2 (empty files do), since the studio checks that folder on disk.
 const H3 = process.env.MOCK_MINIMAX === '1' ? MODEL_FILES.minimax : undefined;
@@ -364,7 +387,8 @@ const LTX_IC = process.env.MOCK_LTX_IC === '1';
 const LTX_INGREDIENTS = process.env.MOCK_LTX_INGREDIENTS === '1';
 const UPSCALE = process.env.MOCK_UPSCALE === '1';
 const ALL_UNET_FILES = [MODEL_FILES.zimage.unet, MODEL_FILES.qwenEdit.unet, MODEL_FILES.animate.unet, ...(H3 ? [H3.unet] : []), ...(LTX ? [LTX.unet] : [])];
-const ALL_CLIP_FILES = [MODEL_FILES.zimage.clip, MODEL_FILES.qwenEdit.clip, MODEL_FILES.wan.clip, ...(H3 ? [H3.clip] : []), ...(LTX ? [LTX.clip] : [])];
+const SOUND = process.env.MOCK_SOUND === '1' ? MODEL_FILES.stableAudio : undefined;
+const ALL_CLIP_FILES = [MODEL_FILES.zimage.clip, MODEL_FILES.qwenEdit.clip, MODEL_FILES.wan.clip, ...(H3 ? [H3.clip] : []), ...(LTX ? [LTX.clip] : []), ...(SOUND ? [SOUND.clip] : [])];
 const ALL_VAE_FILES = [
   MODEL_FILES.zimage.vae,
   MODEL_FILES.qwenEdit.vae,
@@ -414,6 +438,7 @@ function buildObjectInfo(): Record<string, unknown> {
       : {}),
     ...(VACE ? { WanVaceToVideo: { input: { required: {} } } } : {}),
     ...(LTX && (LTX_IC || LTX_INGREDIENTS) ? { GetICLoRAParameters: { input: { required: {} } } } : {}),
+    ...(SOUND ? { CheckpointLoaderSimple: { input: { required: { ckpt_name: [[SOUND.checkpoint]] } } } } : {}),
     ...(UPSCALE ? { SeedVR2LoadDiTModel: { input: { required: {} } }, SeedVR2LoadVAEModel: { input: { required: {} } }, SeedVR2VideoUpscaler: { input: { required: {} } } } : {}),
   };
 }

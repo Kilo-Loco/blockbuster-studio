@@ -216,6 +216,7 @@ describe('resolveVideoModel', () => {
     h3_ref: false,
     ltx_ic: false,
     upscale_4k: false,
+    sound: false,
     minimax_h3: false,
     ltx_2_5: false,
   };

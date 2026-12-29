@@ -11,5 +11,6 @@ import './shot_video';
 import './project_export';
 import './character_voice';
 import './dialogue_line';
+import './sound';
 import '../loras/import';
 import '../loras/train';

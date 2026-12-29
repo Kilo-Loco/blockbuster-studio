@@ -1,5 +1,5 @@
 // Small previews an agent can look at (MCP clients cap tool content at about 1 MB): a contact sheet of
-// evenly spaced frames for a video, a downscaled copy of an image. Cached next to the media.
+// evenly spaced frames for a video, a downscaled copy of an image, the waveform of a sound. Cached next to the media.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -32,7 +32,7 @@ async function probeDuration(file: string): Promise<number> {
   return d;
 }
 
-/** One JPEG with `n` evenly spaced frames of a video (tile width `width`), or a downscaled image. */
+/** One JPEG with `n` evenly spaced frames of a video (tile width `width`), a downscaled image, or a sound's waveform. */
 export async function reviewImage(asset: Asset, n: number, width: number): Promise<ReviewImage> {
   const src = assetDiskPath(asset);
   const isVideo = asset.kind === 'video';
@@ -54,7 +54,7 @@ export async function reviewImage(asset: Asset, n: number, width: number): Promi
   const vf = isVideo
     ? `select='${times.map((t) => `lt(prev_t\\,${t})*gte(t\\,${t})`).join('+')}',${scale},tile=${columns}x${rows}`
     : `scale='min(${width * 3},iw)':-2`;
-  const args = ['-y', '-loglevel', 'error', '-i', src, '-vf', vf, '-frames:v', '1', '-q:v', '5'];
+  const args = ['-y', '-loglevel', 'error', '-i', src, ...(asset.kind === 'audio' ? ['-filter_complex', `aformat=channel_layouts=mono,showwavespic=s=${width * 3}x${width}:colors=white`] : ['-vf', vf]), '-frames:v', '1', '-q:v', '5'];
   if (isVideo) args.splice(args.indexOf('-vf'), 0, '-fps_mode', 'vfr');
   await execFileAsync('ffmpeg', [...args, tmp]);
   await fs.rename(tmp, out);

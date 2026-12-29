@@ -68,6 +68,10 @@ export const MODEL_FILES = {
     dit: 'seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors',
     vae: 'ema_vae_fp16.safetensors',
   },
+  stableAudio: {
+    checkpoint: 'stable_audio_3_medium.safetensors',
+    clip: 't5gemma_b_b_ul2.safetensors',
+  },
 } as const;
 
 export interface LoraFile {
@@ -1169,6 +1173,37 @@ export function buildSeedVR2Upscale(p: SeedVR2UpscaleParams): ApiWorkflow {
   return g.nodes;
 }
 
+// ───────────────────── Stable Audio 3 (opt-in; text → sound effect, ambience or music) ─────────────────────
+// ComfyUI core nodes only; settings from Comfy-Org's own template (audio_stable_audio_3_medium): the model is
+// distilled, so 8 LCM steps at cfg 1. The length comes from the empty latent.
+
+/** Longest sound Stable Audio 3 Medium makes in one go (6 min 20 s). */
+export const STABLE_AUDIO_MAX_SEC = 380;
+
+export function buildStableAudio(p: { prompt: string; seconds: number; seed: number }): ApiWorkflow {
+  const g = new Graph();
+  const model = g.add('CheckpointLoaderSimple', { ckpt_name: MODEL_FILES.stableAudio.checkpoint });
+  const clip = g.add('CLIPLoader', { clip_name: MODEL_FILES.stableAudio.clip, type: 'stable_audio', device: 'default' });
+  const positive = g.add('CLIPTextEncode', { text: p.prompt, clip: g.out(clip) });
+  const negative = g.add('CLIPTextEncode', { text: '', clip: g.out(clip) });
+  const latent = g.add('EmptyLatentAudio', { seconds: p.seconds, batch_size: 1 });
+  const sampled = g.add('KSampler', {
+    model: g.out(model, 0),
+    positive: g.out(positive),
+    negative: g.out(negative),
+    latent_image: g.out(latent),
+    seed: clampSeed(p.seed),
+    steps: 8,
+    cfg: 1,
+    sampler_name: 'lcm',
+    scheduler: 'simple',
+    denoise: 1,
+  });
+  const audio = g.add('VAEDecodeAudio', { samples: g.out(sampled), vae: g.out(model, 2) });
+  g.add('SaveAudio', { audio: g.out(audio), filename_prefix: 'studio/sound' }, 'output');
+  return g.nodes;
+}
+
 /** Files the opt-in MiniMax H3 video backend needs. */
 export const H3_FILES = [MODEL_FILES.minimax.unet, MODEL_FILES.minimax.clip, MODEL_FILES.minimax.vae, MODEL_FILES.minimax.audioVae, MODEL_FILES.minimax.turbo];
 
@@ -1192,4 +1227,5 @@ export const ENGINE_FILES = {
   h3_ref: [MODEL_FILES.minimax.clip, MODEL_FILES.minimax.vae, MODEL_FILES.minimax.audioVae, MODEL_FILES.minimax.ref2va, MODEL_FILES.minimax.refTurbo],
   ltx_ic: [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILES.ltx.vae, MODEL_FILES.ltx.audioVae, MODEL_FILES.ltx.icLora],
   upscale_4k: [MODEL_FILES.seedvr2.dit, MODEL_FILES.seedvr2.vae],
+  sound: [MODEL_FILES.stableAudio.checkpoint, MODEL_FILES.stableAudio.clip],
 } as const;

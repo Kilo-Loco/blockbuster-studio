@@ -590,6 +590,28 @@
           "bytes": 501324814
         }
       ]
+    },
+    {
+      "id": "sound",
+      "label": "Stable Audio 3 Medium (sound effects)",
+      "env": "DOWNLOAD_SOUND_MODELS",
+      "default": false,
+      "license": "Stability AI Community License: free for people and organizations under US $1M annual revenue (a license from Stability AI above that); commercial use requires registering with Stability AI; a product using it shows \"Powered by Stability AI\"; outputs may not be used to build foundational generative models. https://stability.ai/community-license-agreement",
+      "$comment": "Opt-in sound effects, ambience and music (Stable Audio 3 Medium, Stability AI), run by ComfyUI's own nodes. Off by default because of its license; see app/server/pipeline/sound.ts.",
+      "files": [
+        {
+          "repo": "Comfy-Org/stable-audio-3",
+          "path": "checkpoints/stable_audio_3_medium.safetensors",
+          "dest": "checkpoints/stable_audio_3_medium.safetensors",
+          "bytes": 9222116660
+        },
+        {
+          "repo": "Comfy-Org/stable-audio-3",
+          "path": "text_encoders/t5gemma_b_b_ul2.safetensors",
+          "dest": "text_encoders/t5gemma_b_b_ul2.safetensors",
+          "bytes": 1187264003
+        }
+      ]
     }
   ]
 }

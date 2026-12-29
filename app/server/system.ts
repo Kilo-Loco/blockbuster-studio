@@ -30,8 +30,8 @@ async function readModelsStatus(): Promise<ModelGroupStatus[]> {
   }
 }
 
-const ALL_TRUE: Record<EngineId, boolean> = { zimage: true, qwen_edit: true, qwen_angle: true, wan_i2v: true, wan_t2v: true, wan_animate: true, wan_control: true, wan_vace: true, h3_ref: true, ltx_ic: true, upscale_4k: true };
-const ALL_FALSE: Record<EngineId, boolean> = { zimage: false, qwen_edit: false, qwen_angle: false, wan_i2v: false, wan_t2v: false, wan_animate: false, wan_control: false, wan_vace: false, h3_ref: false, ltx_ic: false, upscale_4k: false };
+const ALL_TRUE: Record<EngineId, boolean> = { zimage: true, qwen_edit: true, qwen_angle: true, wan_i2v: true, wan_t2v: true, wan_animate: true, wan_control: true, wan_vace: true, h3_ref: true, ltx_ic: true, upscale_4k: true, sound: true };
+const ALL_FALSE: Record<EngineId, boolean> = { zimage: false, qwen_edit: false, qwen_angle: false, wan_i2v: false, wan_t2v: false, wan_animate: false, wan_control: false, wan_vace: false, h3_ref: false, ltx_ic: false, upscale_4k: false, sound: false };
 
 /** Which engines' own model files are present, plus the opt-in MiniMax H3 and LTX-2.5 video backends. */
 export type FileAvailability = Record<EngineId, boolean> & { minimax_h3: boolean; ltx_2_5: boolean };
@@ -46,11 +46,12 @@ export async function computeFileAvailability(comfy: ComfyClient): Promise<FileA
       wan_vace: process.env.MOCK_WAN_VACE === '1',
       ltx_ic: process.env.MOCK_LTX_IC === '1' || process.env.MOCK_LTX_INGREDIENTS === '1',
       upscale_4k: process.env.MOCK_UPSCALE === '1',
+      sound: process.env.MOCK_SOUND === '1',
     };
   try {
     const info = await comfy.objectInfo();
     const available = new Set<string>();
-    for (const nodeClass of ['UNETLoader', 'CLIPLoader', 'VAELoader', 'LoraLoaderModelOnly', 'CLIPVisionLoader', 'LatentUpscaleModelLoader']) {
+    for (const nodeClass of ['UNETLoader', 'CLIPLoader', 'VAELoader', 'LoraLoaderModelOnly', 'CLIPVisionLoader', 'LatentUpscaleModelLoader', 'CheckpointLoaderSimple']) {
       const required = info?.[nodeClass]?.input?.required ?? {};
       for (const value of Object.values(required) as unknown[]) {
         if (!Array.isArray(value)) continue;
@@ -134,6 +135,7 @@ const ENGINE_GROUPS: Record<EngineId, ModelGroupId[][]> = {
   h3_ref: [['minimax_ref']],
   ltx_ic: [['ltx', 'ltx_ic'], ['ltx', 'ltx_ingredients']],
   upscale_4k: [['upscale']],
+  sound: [['sound']],
 };
 
 export function computeEngineState(engines: Record<EngineId, boolean>, models: ModelGroupStatus[]): Record<EngineId, EngineState> {

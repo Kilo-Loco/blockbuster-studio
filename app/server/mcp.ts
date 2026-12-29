@@ -19,6 +19,7 @@ import type { ComfyClient } from './comfy/client';
 import { detectSourceFromUrl } from './loras/import';
 import { hasTrigger, isVideoLora } from './loras/usage';
 import { resolveSeed } from './pipeline/media';
+import { CueSchema, SoundSchema } from './pipeline/sound';
 import type { Asset, Job, Lora, LoraRef, ProjectDetail, Shot, ShotLoraUse, SystemInfo, VideoModelId } from '../shared/types';
 
 /** Calls the studio's own routes (app.request) with the given headers. */
@@ -30,6 +31,7 @@ Voices: give each speaking character a voice description in create_storyboard (c
 New characters: build_character makes a character from one chosen image (generate_character_looks renders candidates to pick from with review_asset, or use any uploaded photo): its sheets, a varied training set and a LoRA, in one job. Characters created by create_storyboard get plain reference images instead; build them when a character matters.
 Previs-driven scenes (proven for identity + camera fidelity): once a scene has an uploaded Blender previs (set with update_scene previsAssetId, optionally previsDepthAssetId and previsCuts), call generate_character_sheets for its cast, then build_reference_sheet for the scene, then animate_shots as usual — shots in that scene render from the previs + sheet automatically (LTX-2.5), skipping the need for per-shot keyframes.
 LoRAs: list_loras shows what is installed, import_lora adds one from Civitai, Hugging Face or a direct link. A LoRA only works with the model it was made for and usually needs its trigger word in the prompt. Try a video LoRA with generate_clip compare=true (the same seed without and with it) and review both clips before using it in a film with update_shot loras.
+Sound: generate_sound makes an effect, an ambience bed or music from a description; add_soundtrack lays sounds onto the finished film at exact times. When a film's clips sound different from each other, cut the film first, then replace their sound with one long bed plus effects placed on the action.
 Renders take minutes. wait_for_jobs returns after at most ${MAX_WAIT_SEC} s; call it again while jobs are still running. Nothing here deletes work.`;
 
 // Task-capable clients get MCP Tasks (experimental) for the long tools; the task finishes when the jobs do.
@@ -273,9 +275,9 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     {
       title: 'Look at a frame or clip',
       description:
-        'Returns a small JPEG to look at: for a clip, evenly spaced frames tiled into one contact sheet (left to right, top to bottom) with their times; for a frame, a downscaled copy. Use it to check every frame and clip before moving on.',
+        'Returns a small JPEG to look at: for a clip, evenly spaced frames tiled into one contact sheet (left to right, top to bottom) with their times; for a frame, a downscaled copy; for a sound, its waveform and when it is loudest. Use it to check every frame and clip before moving on.',
       inputSchema: {
-        assetId: z.string().describe('keyframeAssetId, videoAssetId or exportAssetId from get_project'),
+        assetId: z.string().describe('keyframeAssetId, videoAssetId or exportAssetId from get_project, or a job output'),
         frames: z.number().int().min(1).max(12).default(6).describe('Tiles in a clip contact sheet'),
         width: z.number().int().min(160).max(640).default(320).describe('Width of each tile in pixels'),
       },
@@ -290,7 +292,9 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       const about =
         asset.kind === 'video'
           ? `Clip ${await madeWith(asset)}${asset.durationSec ? `${asset.durationSec.toFixed(1)} s, ` : ''}${asset.width}×${asset.height}. ${res.headers.get('x-grid')} grid, tiles at ${times} s.${asset.prompt ? ` Prompt: ${asset.prompt}` : ''}`
-          : `Image ${asset.width}×${asset.height}.${asset.prompt ? ` Prompt: ${asset.prompt}` : ''}`;
+          : asset.kind === 'audio'
+            ? `Sound, ${asset.durationSec?.toFixed(2)} s${typeof asset.params?.peakAtSec === 'number' ? `, loudest at ${asset.params.peakAtSec} s` : ''}. The picture is its waveform, start to end.${asset.prompt ? ` Prompt: ${asset.prompt}` : ''}`
+            : `Image ${asset.width}×${asset.height}.${asset.prompt ? ` Prompt: ${asset.prompt}` : ''}`;
       return { content: [{ type: 'image', data: bytes.toString('base64'), mimeType: 'image/jpeg' }, { type: 'text', text: about }] };
     },
   );
@@ -800,6 +804,34 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       inputSchema: { projectId: z.string() },
     },
     async ({ projectId }) => [await call<Job>('POST', `/api/projects/${encodeURIComponent(String(projectId))}/export`)],
+  );
+
+  longTool(
+    'generate_sound',
+    {
+      title: 'Generate a sound',
+      description:
+        'Makes a sound from a description: a single effect (a slap, a splash), an ambience bed (wind, rain, a room) or music. Outputs are audio assets that all peak at the same level, with silence trimmed off the start. One sound per call: effects are placed separately with add_soundtrack. review_asset shows the waveform and its loudest moment.',
+      inputSchema: SoundSchema.shape,
+    },
+    async (args) => [await call<Job>('POST', '/api/sounds', args)],
+  );
+
+  longTool(
+    'add_soundtrack',
+    {
+      title: 'Add a soundtrack',
+      description:
+        "Lays sounds onto a finished video at exact times and mixes them into one track; the picture is not re-encoded. Give projectId for a project's exported film (it becomes the new exported film, and running this again replaces the soundtrack instead of adding a second one) or videoAssetId for any video. For sound that stays consistent across cuts: one bed for the whole film, effects on top with hitSec at the moment they happen on screen, and keepOriginalSound=false unless clips have spoken lines.",
+      inputSchema: {
+        videoAssetId: z.string().optional().describe('The finished video'),
+        projectId: z.string().optional().describe("Instead of videoAssetId: this project's exported film"),
+        cues: z.array(CueSchema).min(1).max(100),
+        keepOriginalSound: z.boolean().default(true).describe("false replaces the video's own sound"),
+        originalGainDb: z.number().min(-60).max(12).default(0).describe("Level of the video's own sound when kept"),
+      },
+    },
+    async (args) => [await call<Job>('POST', '/api/soundtracks', args)],
   );
 
   async function callRaw(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<Response> {
