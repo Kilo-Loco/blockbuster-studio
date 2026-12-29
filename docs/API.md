@@ -33,6 +33,7 @@ Errors: non-2xx with an `ApiError` body `{ error: string, detail?: unknown }`.
 | GET | `/media/*` | file bytes (images, mp4 with HTTP Range support, thumbnails, wav) |
 | GET | `/api/assets/:id/frames?n=6&width=320` | JPEG for review: a video's `n` (1–12) evenly spaced frames tiled into one contact sheet (tile `width` 160–640; headers `X-Frame-Times`, `X-Grid`), or an image downscaled to `3 × width` |
 | POST | `/api/assets/:id/link` | → `{url, path, expiresAt, bytes}`: a download link valid for 15 minutes without credentials |
+| POST | `/api/assets/:id/crop` | `{x, y, w, h, longSide?}` (fractions of the image) → a new, enlarged image `Asset` |
 | GET | `/dl/:id/:exp/:sig/:name` **public** | the file, if the signature is valid and unexpired (403 otherwise) |
 | POST | `/api/uploads` | multipart `file` (image/*, video/*, or audio/* → normalized to 24 kHz mono WAV ≤ 30 s, kind `audio`; add `use=soundtrack` to keep music or an effect whole, in 48 kHz stereo; ≤ 500 MB), optional `projectId` → `Asset` |
 | POST | `/api/uploads/link` | → `{url, path, expiresAt}`: a link that takes uploads for 15 minutes without credentials: `curl -T face.png "<url>face.png"` |
@@ -131,6 +132,7 @@ Engine semantics for `POST /api/generate`:
 | POST | `/api/projects/:id/voices` | → 202 `{jobIds, voiceJobs, lineJobs, needsVoice[]}` (voices for speakers with a `voiceHint`, then every missing or stale line) |
 | POST | `/api/projects/:id/export` | → 202 `Job` (ffmpeg concat of shot videos in order → `exportAssetId`; each silent clip gets its shot's recorded line mixed in; a take longer than its shot's `durationSec` is cut to it) |
 | POST | `/api/projects/:id/storyboard?validate=1` | Storyboard plan (below) → `{ok, errors[], warnings[], previews[], estimate}`; `validate=1` writes nothing; without it the plan is appended (201, plus `project: ProjectDetail`). 422 lists every problem. `Idempotency-Key` header: a retry within 24 h returns the first result |
+| POST | `/api/projects/:id/storyboard-sheet` | `{sceneId?}` → `{asset, shots, missingFrames[]}`: one captioned page of the cast, locations and shot frames, from pictures already rendered (at most 24 shots) |
 | POST | `/api/projects/:id/breakdown` | `{script}` → `BreakdownDraft` (LLM; 400 if not configured) |
 | POST | `/api/projects/:id/breakdown/apply` | `BreakdownDraft` → `ProjectDetail` (creates missing characters/locations and appends scenes/shots with auto-placed cameras and blocking) |
 

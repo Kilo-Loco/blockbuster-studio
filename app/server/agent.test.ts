@@ -269,6 +269,18 @@ describe('one-request storyboard', () => {
     expect(errors).toContain('"Ghost"');
     expect(errors).toMatch(/durationSec: 30 s doesn't fit Wan 2\.2/);
 
+    // Fast cuts: shorter than the model's shortest clip is fine down to half a second, and says what happens.
+    const cut = (durationSec: number) =>
+      api(`/api/projects/${projectId}/storyboard?validate=1`, {
+        method: 'POST',
+        body: JSON.stringify({ ...PLAN, scenes: [{ ...PLAN.scenes[0], shots: [{ ...PLAN.scenes[0].shots[0], durationSec }] }] }),
+      }).then(json);
+    const fast = await cut(1.5);
+    expect(fast.ok).toBe(true);
+    expect(fast.warnings.join('\n')).toContain('1.5 s renders as a 2 s clip, and the export cuts it to 1.5 s');
+    expect((await cut(0.2)).ok).toBe(false);
+    expect((await cut(2.5)).errors.join('\n')).toContain("2.5 s doesn't fit");
+
     const ok = await json(api(`/api/projects/${projectId}/storyboard?validate=1`, { method: 'POST', body: JSON.stringify(PLAN) }));
     expect(ok.ok).toBe(true);
     expect(ok.previews).toHaveLength(3);
@@ -406,15 +418,18 @@ describe('MCP server', () => {
         'animate_shots',
         'build_character',
         'build_reference_sheet',
+        'build_storyboard_sheet',
         'cancel_job',
         'choose_take',
         'create_upload_link',
+        'crop_image',
         'create_storyboard',
         'export_film',
         'generate_character_looks',
         'generate_character_sheets',
         'generate_clip',
         'generate_frames',
+        'generate_image',
         'generate_sound',
         'generate_voices',
         'get_diagnostics',
@@ -427,6 +442,8 @@ describe('MCP server', () => {
         'review_asset',
         'set_voice',
         'studio_status',
+        'update_character',
+        'update_location',
         'update_project',
         'update_scene',
         'update_shot',
@@ -552,6 +569,83 @@ describe('MCP server', () => {
     expect(await seconds('?use=soundtrack')).toBeCloseTo(40, 0);
     expect(await seconds('')).toBeCloseTo(30, 0);
   }, 30000);
+
+  it('returns a storyboard sheet of the whole film to look at', async () => {
+    const projectId = (await call('get_project')).data.find((p: any) => p.name === 'Pier Nine').id;
+    const res = (await client.callTool({ name: 'build_storyboard_sheet', arguments: { projectId } })) as { content: any[]; isError?: boolean };
+    expect(res.isError, JSON.stringify(res.content).slice(0, 300)).toBeFalsy();
+    const image = res.content.find((c) => c.type === 'image');
+    expect(Buffer.from(image.data, 'base64').subarray(0, 2).toString('hex')).toBe('ffd8');
+    const about = JSON.parse(res.content.find((c) => c.type === 'text').text);
+    expect(about).toMatchObject({ shots: 2 });
+    expect(about.missingFrames).toBeUndefined();
+    const asset = await json(api(`/api/assets/${about.assetId}`));
+    expect(asset).toMatchObject({ kind: 'image', projectId, width: 1600 });
+
+    const elsewhere = await call('build_storyboard_sheet', { projectId, sceneId: 'nope' });
+    expect(elsewhere.isError).toBe(true);
+  }, 30000);
+
+  it("prepares a drawn film's pictures with agent tools only: upload, crop, generate, attach, choose", async () => {
+    const style = 'Hand-drawn 2D anime, clean black ink outlines, flat cel shading';
+    const plan = {
+      characters: [{ name: 'Kai', description: 'a man with a round black afro and an olive flight jacket' }],
+      locations: [{ name: 'Open sky', description: 'a deep blue sky with tall clouds' }],
+      scenes: [{ title: 'EXT. SKY - DAY', description: '', locationName: 'Open sky', timeOfDay: 'day', shots: [{ action: 'Kai falls.', shotSize: 'WS', cameraMove: 'static', characterNames: ['Kai'], durationSec: 5 }] }],
+    };
+    const checked = await call('create_storyboard', { newProject: { name: 'Free Fall', style }, plan, validate: true });
+    expect(checked.data.previews[0].keyframePrompt).toContain('Hand-drawn 2D anime');
+    expect(checked.data.previews[0].keyframePrompt).not.toContain('photorealistic');
+    const made = await call('create_storyboard', { newProject: { name: 'Free Fall', style }, plan });
+    const projectId = made.data.project.project.id;
+    const shotId = made.data.project.scenes[0].shots[0].id;
+
+    // A picture from the agent's own computer, with no credentials on the upload itself.
+    const link = (await call('create_upload_link')).data;
+    const file = path.join(dataDir, 'sheet.png');
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=600x400', '-frames:v', '1', file]);
+    const png = fs.readFileSync(file);
+    expect(link.url.endsWith('/')).toBe(true);
+    const put = (url: string, body: Buffer) => fetch(url, { method: 'PUT', body: new Uint8Array(body) });
+    const uploaded = (await (await put(`${link.url}sheet.png`, png)).json()) as any;
+    expect(uploaded).toMatchObject({ kind: 'image', origin: 'upload', width: 600, height: 400 });
+
+    const crop = await call('crop_image', { assetId: uploaded.id, x: 0.5, y: 0, w: 0.25, h: 0.75, longSide: 900 });
+    expect(crop.content[0].type).toBe('image');
+    expect(crop.data).toMatchObject({ width: 450, height: 900 });
+    expect((await call('crop_image', { assetId: uploaded.id, x: 0.8, y: 0, w: 0.5, h: 1 })).isError).toBe(true);
+
+    const pictures = await call('generate_image', { prompt: 'Put the man from image 2 into image 1, falling', referenceAssetIds: [uploaded.id, crop.data.assetId], count: 2, seed: 7, projectId });
+    expect(pictures.data).toMatchObject({ engine: 'qwen_edit', seed: 7 });
+    const done = await waitAll(pictures.data.jobIds);
+    expect(done.failed, JSON.stringify(done)).toBe(0);
+    const frames = done.jobs[0].outputAssetIds;
+    expect(frames).toHaveLength(2);
+    const frame = await json(api(`/api/assets/${frames[1]}`));
+    expect(frame).toMatchObject({ engine: 'qwen_edit', projectId, params: { seed: 8 } });
+
+    for (const bad of [
+      { prompt: 'x', engine: 'qwen_edit' },
+      { prompt: 'x', engine: 'zimage', referenceAssetIds: [uploaded.id] },
+      {},
+    ])
+      expect((await call('generate_image', bad)).isError, JSON.stringify(bad).slice(0, 80)).toBe(true);
+
+    const kai = await call('update_character', { character: 'kai', referenceAssetIds: [crop.data.assetId], faceAssetId: crop.data.assetId });
+    expect(kai.data).toMatchObject({ referenceAssetIds: [crop.data.assetId], sheetAssets: { face: crop.data.assetId } });
+    expect((await call('update_character', { character: 'Kai', turnaroundAssetId: uploaded.id })).data.sheetAssets).toEqual({ face: crop.data.assetId, turnaround: uploaded.id });
+    expect((await call('update_character', { character: 'Kai', referenceAssetIds: ['nope'] })).isError).toBe(true);
+    expect((await call('update_location', { location: 'open sky', establishingAssetId: uploaded.id })).data.establishingAssetId).toBe(uploaded.id);
+
+    await call('choose_take', { shotId, keyframeAssetId: frames[0] });
+    expect((await call('get_project', { projectId })).data.scenes[0].shots[0].keyframeAssetId).toBe(frames[0]);
+
+    const other = await call('update_project', { projectId, style: '35mm film, warm grade' });
+    expect(other.data.style).toBe('35mm film, warm grade');
+    expect((await call('preview_shot', { shotId })).data.keyframePrompt).toContain('35mm film');
+    await call('update_project', { projectId, style: '' });
+    expect((await call('preview_shot', { shotId })).data.keyframePrompt).toContain('photorealistic');
+  }, 60000);
 
   it('builds character sheets and a scene reference sheet, and sets scene previs fields, via MCP', async () => {
     const projects = (await call('get_project')).data;
@@ -681,6 +775,18 @@ describe('OpenAPI', () => {
 });
 
 describe('storyboard env', () => {
+  it('accepts any clip length a video model can render when this pod has none', async () => {
+    const { checkStoryboard } = await import('./storyboard');
+    const t = new Date().toISOString();
+    const project = { id: 'p', name: 'P', logline: '', aspect: '16:9' as const, script: '', createdAt: t, updatedAt: t };
+    const check = (durationSec: number, videoModel: 'wan' | null) =>
+      checkStoryboard(project, { scenes: [{ title: 'S', description: '', timeOfDay: 'day', shots: [{ action: 'A', shotSize: 'WS', cameraMove: 'static', characterNames: [], durationSec }] }] }, { videoModel, editEngineAvailable: true });
+    expect(check(8, null).ok).toBe(true);
+    expect(check(8, null).warnings.join(' ')).toContain('No video model');
+    expect(check(21, null).ok).toBe(false);
+    expect(check(8, 'wan').ok).toBe(false);
+  });
+
   it('counts an edit model that is still downloading as coming, and says so', async () => {
     const { storyboardEnvFrom } = await import('./storyboard');
     const info = (editReady: boolean, enabled = true) =>
