@@ -408,6 +408,7 @@ describe('MCP server', () => {
         'build_reference_sheet',
         'cancel_job',
         'choose_take',
+        'create_upload_link',
         'create_storyboard',
         'export_film',
         'generate_character_looks',
@@ -527,6 +528,30 @@ describe('MCP server', () => {
     const jobs = await json<any[]>(api(`/api/jobs?ids=${[...frames.data.jobIds, ...clips.data.jobIds].join(',')}`));
     expect(jobs.every((j) => j.actor === 'agent')).toBe(true);
   }, 90000);
+
+  it("takes files from the agent's own computer through an upload link, with no credentials on the upload", async () => {
+    const link = (await call('create_upload_link')).data;
+    const file = path.join(dataDir, 'sheet.png');
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=600x400', '-frames:v', '1', file]);
+    const png = fs.readFileSync(file);
+    expect(link.url.endsWith('/')).toBe(true);
+    const put = (url: string, body: Buffer) => fetch(url, { method: 'PUT', body: new Uint8Array(body) });
+    expect(await (await put(`${link.url}sheet.png`, png)).json()).toMatchObject({ kind: 'image', origin: 'upload', width: 600, height: 400 });
+    expect((await put(`${link.url}sheet.exe`, png)).status).toBe(400);
+    expect((await put(`${link.url}fake.png`, Buffer.from('not a picture'))).status).toBe(422);
+    expect((await put(`${link.url.replace(/.\/$/, (m: string) => (m[0] === 'A' ? 'B/' : 'A/'))}sheet.png`, png)).status).toBe(403);
+    const { signedUploadPath, signedPath } = await import('./links');
+    expect((await put(`${base}${signedUploadPath(Date.now() - 16 * 60 * 1000).path}sheet.png`, png)).status).toBe(403);
+    // A download signature is no upload permission.
+    const [, , , exp, sig] = signedPath('x', 'x.png').path.split('/');
+    expect((await put(`${base}/up/${exp}/${sig}/sheet.png`, png)).status).toBe(403);
+
+    const song = path.join(dataDir, 'song.mp3');
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '40', song]);
+    const seconds = async (query: string) => ((await (await put(`${link.url}song.mp3${query}`, fs.readFileSync(song))).json()) as any).durationSec;
+    expect(await seconds('?use=soundtrack')).toBeCloseTo(40, 0);
+    expect(await seconds('')).toBeCloseTo(30, 0);
+  }, 30000);
 
   it('builds character sheets and a scene reference sheet, and sets scene previs fields, via MCP', async () => {
     const projects = (await call('get_project')).data;

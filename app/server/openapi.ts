@@ -235,6 +235,13 @@ export function openApiDocument() {
           },
         },
       },
+      '/api/uploads/link': {
+        post: {
+          summary: 'A link that takes file uploads without credentials for 15 minutes',
+          description: 'curl -T face.png "<url>face.png" (the url ends in a slash; add the file name, and ?use=soundtrack to keep audio whole). Answers with the new asset.',
+          responses: { ...ok('Link', { type: 'object', properties: { url: { type: 'string' }, path: { type: 'string' }, expiresAt: { type: 'string' } } }), ...errors },
+        },
+      },
       '/api/assets/{id}/link': {
         post: {
           summary: 'A download link that works without credentials for 15 minutes',

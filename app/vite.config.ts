@@ -17,6 +17,7 @@ export default defineConfig({
       '/media': { target: 'http://127.0.0.1:3000', changeOrigin: false },
       '/mcp': { target: 'http://127.0.0.1:3000', changeOrigin: false },
       '/dl': { target: 'http://127.0.0.1:3000', changeOrigin: false },
+      '/up': { target: 'http://127.0.0.1:3000', changeOrigin: false },
     },
   },
 });

@@ -34,7 +34,7 @@ export const SoundSchema = z.object({
 export type SoundRequest = z.infer<typeof SoundSchema>;
 
 export const CueSchema = z.object({
-  assetId: z.string().describe('An audio asset (generate_sound output)'),
+  assetId: z.string().describe('An audio asset: generate_sound output, or your own file uploaded with use=soundtrack (create_upload_link)'),
   startSec: z.number().min(0).optional().describe('When the sound starts, in seconds into the film (default 0)'),
   hitSec: z.number().min(0).optional().describe("Instead of startSec: the moment the sound's loudest point should land on, e.g. the frame a hand meets metal"),
   durationSec: z.number().positive().optional().describe('Play only this much of the sound (default: all of it)'),
@@ -123,7 +123,8 @@ export function soundtrackArgs(p: { video: string; out: string; durationSec: num
     parts.push(`[${i + 1}:a]${chain.join(',')}[c${i}]`);
     mixed.push(`[c${i}]`);
   });
-  parts.push(`${mixed.join('')}amix=inputs=${mixed.length}:duration=first:normalize=0,alimiter=limit=0.89:level=0[mix]`);
+  // AAC can overshoot the limiter by more than 1 dB on dense hits, so it holds peaks at -3 dB, not just under full scale.
+  parts.push(`${mixed.join('')}amix=inputs=${mixed.length}:duration=first:normalize=0,alimiter=limit=0.7:level=0[mix]`);
   return [
     '-y', '-loglevel', 'error', '-i', p.video,
     ...p.cues.flatMap((c) => ['-i', c.file]),

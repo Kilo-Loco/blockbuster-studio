@@ -44,6 +44,9 @@ import {
 } from './media';
 import { computeFileAvailability, isEngineAvailable } from '../system';
 
+/** Longest part of a recording Perform uses, in seconds. */
+const PERFORM_MAX_SEC = 30;
+
 const execFileAsync = promisify(execFile);
 
 function requireAsset(id: string) {
@@ -472,7 +475,9 @@ export function registerGenerateRunner() {
         // Each segment consumes 81 frames of the recording (~4 min on a 4090). Wan works at 16 fps, so a
         // 30 fps phone clip is resampled to 16 fps first: same motion and audio, about half the render time.
         const fps = WAN_FPS;
-        const frames = Math.round((drive.durationSec ?? 5) * fps);
+        // ComfyUI loads the whole recording into memory, so a long one is trimmed to its first 30 s.
+        const driveSec = drive.durationSec ?? 5;
+        const frames = Math.round(Math.min(driveSec, PERFORM_MAX_SEC) * fps);
         // Segment 1 renders 81 frames; each continuation adds 80 (its first frame overlaps the previous one).
         const segments = Math.max(1, Math.min(8, 1 + Math.ceil(Math.max(0, frames - 81) / 80)));
         // Fit (don't crop) the character into the output frame: a center-crop of a full-body portrait to
@@ -497,8 +502,8 @@ export function registerGenerateRunner() {
           }
         }
         const videoName =
-          (drive.fps ?? 30) > WAN_FPS + 0.5
-            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS), `${drive.id}_16fps.mp4`)
+          (drive.fps ?? 30) > WAN_FPS + 0.5 || driveSec > PERFORM_MAX_SEC
+            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS, PERFORM_MAX_SEC), `${drive.id}_16fps.mp4`)
             : (await uploadInputs(ctx, [drive.id]))[0]!;
         const seed = req.seed ?? resolveSeed();
         const workflow = buildWanAnimate2({
