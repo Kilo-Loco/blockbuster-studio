@@ -5,6 +5,7 @@ import type { EngineId, ModelGroupStatus } from '../shared/types';
 const none: Record<EngineId, boolean> = {
   zimage: false,
   qwen_edit: false,
+  ming_image: false,
   qwen_angle: false,
   wan_i2v: false,
   wan_t2v: false,
