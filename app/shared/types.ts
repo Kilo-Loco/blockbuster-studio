@@ -8,7 +8,7 @@ export type ISODate = string;
 
 // ───────────────────────────── Models / engines ─────────────────────────────
 
-export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale' | 'sound';
+export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'ltx_layout' | 'upscale' | 'sound';
 
 export interface ModelGroupStatus {
   id: ModelGroupId;
@@ -162,6 +162,10 @@ export interface GenerateRequest {
   /** wan_control / wan_vace / ltx_ic: 'canny' (default) extracts edges from the control video first, right for RGB
    *  footage and gray blockouts; 'none' feeds it as is (depth or edge renders). */
   controlPreprocess?: 'none' | 'canny';
+  /** ltx_ic: 'layout' treats the control video as a 3D animation to finish (Lightricks' Layout-To-Render IC-LoRA):
+   *  its camera, placement, motion and length are kept, referenceAssetIds[0] (required) is the finished first
+   *  frame that sets the look, and controlPreprocess is ignored. Default 'control' (union control). */
+  controlMode?: 'control' | 'layout';
   /** ltx_ic: the union-control IC-LoRA loader strength (0-1.5, default 1.0). Lightricks: 1.0 full adherence,
    *  0.5-0.8 softer, more texture and freedom. Only applies with controlVideoAssetId. */
   controlStrength?: number;

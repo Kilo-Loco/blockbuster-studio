@@ -68,6 +68,8 @@ Engine semantics for `POST /api/generate`:
   video is re-timed to 16 fps and cut to the clip length (≤ 81 frames); `durationSec` and `quality` apply.
   A shot with `controlVideoAssetId` (`/api/shots/:id/select`, `update_shot`) renders the same way, with its keyframe
   as the reference image.
+  `controlMode: "layout"` (`ltx_ic`): finishes a 3D animation instead. `controlVideoAssetId` is the animation and
+  `referenceAssetIds[0]` (required) its first frame in the finished look; needs the `ltx_layout` model group.
 - `h3_ref`: `referenceAssetIds` (1–9 image assets: sheets and plates) and/or `referenceVideoAssetIds` (up to 3 videos,
   re-timed to 24 fps, ≤ 15 s) plus a prompt → `count` clips with sound (MiniMax H3 Ref2VA, `DOWNLOAD_MINIMAX_REF_MODELS`).
   A prompt already in H3's six-field reference format passes through; otherwise every image becomes a

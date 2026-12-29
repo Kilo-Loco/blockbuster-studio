@@ -63,6 +63,7 @@ export const MODEL_FILES = {
     upscaler: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
     icLora: 'ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors',
     icLoraIngredients: 'ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors',
+    icLoraLayout: 'ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors',
   },
   seedvr2: {
     dit: 'seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors',
@@ -932,6 +933,10 @@ export interface LtxIcParams {
    *  media.ts buildReferenceSheetVideo). Combined with `controlVideo` this stacks both IC-LoRAs
    *  (experimental / untested combo per docs/research/2026-09-ltx-best-practices.md). */
   referenceSheetVideo?: string;
+  /** Lightricks/LTX-2.5-22b-IC-LoRA-Layout-To-Render instead of the union-control LoRA: `controlVideo` is a 3D
+   *  animation fed as it is (no edges), `refImage` the finished-looking first frame that sets the look. As in
+   *  Lightricks' two-stage workflow, stage 2 gets both references again. */
+  layout?: boolean;
   /** A ComfyUI input WAV used as the clip's fixed soundtrack (same mechanism as buildLtx25's `audioFile`: encoded
    *  once, held with a zero noise mask, so LTX animates the picture, e.g. a singer's mouth, to it). */
   audioFile?: string;
@@ -942,6 +947,7 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
   const f = MODEL_FILES.ltx;
   const unet = g.add('UNETLoader', { unet_name: f.unet, weight_dtype: 'default' });
   const usingSheet = Boolean(p.referenceSheetVideo);
+  const controlLora = p.layout ? f.icLoraLayout : f.icLora;
 
   // Load the IC-LoRA(s), each immediately followed by its own GetICLoRAParameters so it reads that specific
   // LoRA's own safetensors metadata (reference_downscale_factor) rather than whichever LoRA loaded last.
@@ -952,14 +958,14 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
   let sheetIcParams: Link | undefined;
   if (usingSheet) {
     if (p.controlVideo) {
-      model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: f.icLora, strength_model: p.controlStrength ?? 1 }));
+      model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: controlLora, strength_model: p.controlStrength ?? 1 }));
       controlIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
     }
     model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: f.icLoraIngredients, strength_model: 1.3 }));
     sheetIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
     model = chainLoras(g, model, p.loras ?? []);
   } else {
-    model = chainLoras(g, model, [{ filename: f.icLora, strength: p.controlStrength ?? 1 }, ...(p.loras ?? [])]);
+    model = chainLoras(g, model, [{ filename: controlLora, strength: p.controlStrength ?? 1 }, ...(p.loras ?? [])]);
     controlIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
   }
 
@@ -998,10 +1004,12 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
     refReapply = refImageRaw;
   }
 
+  let layoutFrames: Link | undefined; // the 3D animation, given to stage 2 again in layout mode
   if (p.controlVideo) {
     const video = g.add('LoadVideo', { file: p.controlVideo });
     const frames = g.add('GetVideoComponents', { video: g.out(video) });
-    const control = (p.preprocess ?? 'canny') === 'canny' ? g.out(g.add('Canny', { image: g.out(frames, 0), low_threshold: 0.1, high_threshold: 0.6 })) : g.out(frames, 0);
+    const control = !p.layout && (p.preprocess ?? 'canny') === 'canny' ? g.out(g.add('Canny', { image: g.out(frames, 0), low_threshold: 0.1, high_threshold: 0.6 })) : g.out(frames, 0);
+    if (p.layout) layoutFrames = control;
     const guidedControl = g.add('LTXVAddGuide', { positive, negative, vae: g.out(vae), latent, image: control, frame_idx: 0, strength: 1, iclora_parameters: controlIcParams });
     [positive, negative, latent] = [g.out(guidedControl, 0), g.out(guidedControl, 1), g.out(guidedControl, 2)];
   }
@@ -1056,6 +1064,10 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
     if (refReapply) {
       stage2Latent = g.out(g.add('LTXVImgToVideoInplace', { vae: g.out(vae), image: refReapply, latent: stage2Latent, strength: 1, bypass: false }));
     }
+    if (layoutFrames) {
+      const guided = g.add('LTXVAddGuide', { positive: stage2Positive, negative: stage2Negative, vae: g.out(vae), latent: stage2Latent, image: layoutFrames, frame_idx: 0, strength: 1, iclora_parameters: controlIcParams });
+      [stage2Positive, stage2Negative, stage2Latent] = [g.out(guided, 0), g.out(guided, 1), g.out(guided, 2)];
+    }
     // Re-apply every other keyframe with a fresh LTXVAddGuide on the upscaled latent (strength 1), then crop
     // those guide frames back off before decoding — the control-video/sheet IC-LoRA guides are never
     // reapplied, since they were already cropped out above, matching the official graph.
@@ -1076,7 +1088,7 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
       }),
     );
     const split2 = g.add('LTXVSeparateAVLatent', { av_latent: sampled2 });
-    if (stage2Keyframes.length) {
+    if (stage2Keyframes.length || layoutFrames) {
       const cropped2 = g.add('LTXVCropGuides', { positive: stage2Positive, negative: stage2Negative, latent: g.out(split2, 0) });
       frames2 = g.out(cropped2, 2);
     } else {
@@ -1213,6 +1225,9 @@ export const LTX_FILES = [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILE
 /** Files the opt-in Ingredients reference-sheet mode needs, alongside the base 'ltx' group's files
  *  (ltx_ic's own control-video mode needs MODEL_FILES.ltx.icLora instead; either or both may be installed). */
 export const LTX_INGREDIENTS_FILES = [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILES.ltx.vae, MODEL_FILES.ltx.audioVae, MODEL_FILES.ltx.icLoraIngredients];
+
+/** Files the opt-in playblast-to-film mode needs, alongside the base 'ltx' group's files. */
+export const LTX_LAYOUT_FILES = [...LTX_FILES, MODEL_FILES.ltx.icLoraLayout];
 
 /** Model files an engine needs (used to compute availability). */
 export const ENGINE_FILES = {

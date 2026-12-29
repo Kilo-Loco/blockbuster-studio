@@ -29,7 +29,12 @@ export interface LtxIcRenderInput {
   /** An Ingredients reference sheet (a still composited image, looped into a static video). */
   sheet?: Asset;
   keyframes?: LtxIcRenderKeyframeInput[];
+  /** Playblast to film: keeps every frame of the control video and renders 16:9 HD at 1920×1088. */
+  layout?: boolean;
 }
+
+/** Longest layout clip rendered at 1920×1088 (5.7 s): the longest one measured to fit a 32 GB GPU. */
+const LAYOUT_1080_MAX_FRAMES = 137;
 
 export interface LtxIcRenderPlan {
   width: number;
@@ -48,10 +53,14 @@ export async function prepareLtxIcRender(input: LtxIcRenderInput): Promise<LtxIc
   const { comfy, control, quality } = input;
   // The union-control IC-LoRA's reference_downscale_factor (2) needs an even latent grid; two-stage hd samples
   // stage 1 at half size, so the full size must be a multiple of 128 with a control video (16:9 hd -> 1280x768).
-  const size = gridSize(quality, input.aspect, control && quality === 'hd' ? 128 : 64);
+  let size = gridSize(quality, input.aspect, control && quality === 'hd' ? 128 : 64);
   const maxSec = control ? Math.max(1, control.asset.durationSec ?? input.durationSec) : Infinity;
-  const sec = Math.min(clampDuration(input.durationSec, 'ltx_2_5', { quality, guided: true }), maxSec);
-  const length = ltxFramesForDuration(sec);
+  // Layout mode takes the playblast's exact length, so a 4.46 s cut must not round down to 4 s.
+  const wantSec = input.layout ? Math.ceil(input.durationSec) : input.durationSec;
+  const sec = Math.min(clampDuration(wantSec, 'ltx_2_5', { quality, guided: true }), maxSec);
+  // Layout mode rounds up to the 8k+1 grid (the last frame is held), so the caller never loses a frame of its cut.
+  const length = input.layout ? Math.ceil((Math.round(sec * LTX_FPS) - 1) / 8) * 8 + 1 : ltxFramesForDuration(sec);
+  if (input.layout && quality === 'hd' && input.aspect === '16:9' && length <= LAYOUT_1080_MAX_FRAMES) size = { width: 1920, height: 1088 };
 
   const controlVideo = control
     ? await comfy.uploadImage(

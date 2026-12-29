@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -74,6 +75,7 @@ beforeAll(async () => {
     MOCK_COMFY_OUTPUT_DIR: path.join(dataDir, 'mock-comfy-output'),
     MOCK_DELAY_MS: '50',
     MOCK_LTX: '1',
+    MOCK_LTX_LAYOUT: '1',
     PORT: String(serverPort),
     HOST: '127.0.0.1',
     COMFY_MOCK: '1',
@@ -88,6 +90,7 @@ beforeAll(async () => {
   await import('./dev/mock-comfy');
   await import('./index');
   const base = `http://127.0.0.1:${serverPort}`;
+  process.env.LORA_TEST_BASE = base;
   for (let i = 0; i < 100; i++) {
     const up = await Promise.all([fetch(`${base}/api/health`), fetch(`http://127.0.0.1:${comfyPort}/system_stats`)]).then((r) => r.every((x) => x.ok)).catch(() => false);
     if (up) break;
@@ -159,6 +162,32 @@ describe('LoRAs over MCP', () => {
         .filter((n) => !n.includes('Serpentine.safetensors'))
         .sort();
     expect(settings(withLora)).toEqual(settings(without));
+  }, 30000);
+
+  it('finishes a 3D animation: keeps its length, starts on the finished first frame', async () => {
+    const run = (args: string[]) => execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', ...args]);
+    const video = path.join(dataDir, 'anim.mp4');
+    const image = path.join(dataDir, 'first.png');
+    run(['testsrc=size=640x360:rate=24:duration=2.75', '-pix_fmt', 'yuv420p', video]);
+    run(['color=red:size=640x360', '-frames:v', '1', image]);
+    const upload = async (file: string, type: string) => {
+      const form = new FormData();
+      form.append('file', new Blob([fs.readFileSync(file)], { type }), path.basename(file));
+      const res = await fetch(`${process.env.LORA_TEST_BASE}/api/uploads`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: form });
+      const body = (await res.json()) as any;
+      return (Array.isArray(body) ? body[0] : body.asset ?? body.assets?.[0] ?? body).id as string;
+    };
+    const [anim, first] = [await upload(video, 'video/mp4'), await upload(image, 'image/png')];
+    expect((await call('generate_clip', { prompt: 'x', playblastAssetId: anim })).raw).toContain('needs a startImageAssetId');
+
+    sent.length = 0;
+    const res = await call('generate_clip', { prompt: 'A man falls, hand-drawn anime', playblastAssetId: anim, startImageAssetId: first, quality: 'hd' });
+    expect(res.isError, res.raw).toBeFalsy();
+    expect((await waitAll(res.data.jobIds)).failed).toBe(0);
+    const nodes = Object.values(JSON.parse(sent[0]!) as Record<string, { class_type: string; inputs: Record<string, unknown> }>);
+    // 66 frames round up to 73, never down to 65; short 16:9 HD clips render at 1080p (half size first).
+    expect(nodes.find((n) => n.class_type === 'EmptyLTXVLatentVideo')!.inputs).toMatchObject({ width: 960, height: 544, length: 73 });
+    expect(sent[0]).toContain('layout-to-render');
   }, 30000);
 
   it('says what is wrong instead of rendering a clip that would ignore the LoRA', async () => {

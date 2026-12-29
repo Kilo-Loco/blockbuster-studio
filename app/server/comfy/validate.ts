@@ -76,6 +76,7 @@ const cases: [string, ApiWorkflow][] = [
       ],
     }),
   ],
+  ['ltx_ic layout, hd', buildLtxIc({ prompt: 'a cat walks', width: 1920, height: 1088, length: 73, seed: 7, controlVideo: VID, refImage: IMG, layout: true, twoStage: true })],
   ['ltx_ic sheet only', buildLtxIc({ prompt: 'Reference sheet: a cat. Generated video: the cat walks.', width: 832, height: 512, length: ltxFramesForDuration(5), seed: 7, negativePrompt: 'worst quality', referenceSheetVideo: VID })],
   ['ltx_ic sheet + control (experimental)', buildLtxIc({ prompt: 'Reference sheet: a cat. Generated video: the cat walks.', width: 832, height: 512, length: ltxFramesForDuration(5), seed: 7, controlVideo: VID, referenceSheetVideo: VID })],
   ['h3_ref 2 images + video', buildMiniMaxH3Ref({ prompt: 'subject_definitions:\n<Subject 1> is a cat.\nsummary: a cat walks.\nretention_analysis:\n<Subject 1>: fully_preserved - x\ndetailed_description: [Shot 1] the cat walks.\noverall_soundscape: wind\nnon_diegetic_music: No music.', width: 832, height: 480, length: h3FramesForDuration(4), seed: 9, refImages: [IMG, IMG], refVideos: [VID] })],
