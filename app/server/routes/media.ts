@@ -284,6 +284,9 @@ mediaRoutes.put('/up/:exp/:sig/:name', async (c) => {
   let bytes: Buffer;
   try {
     bytes = await fsp.readFile(streamed.file);
+  } catch {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json({ error: 'Could not read that file' }, 422);
   } finally {
     await fsp.rm(path.dirname(streamed.file), { recursive: true, force: true }).catch(() => undefined);
   }
@@ -291,7 +294,13 @@ mediaRoutes.put('/up/:exp/:sig/:name', async (c) => {
     releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
     return c.json({ error: 'Could not read that image' }, 422);
   }
-  const stored = await storeUpload(kind, bytes, ext, { use: soundtrackUse(c.req.query('use')) });
+  let stored: Awaited<ReturnType<typeof storeUpload>>;
+  try {
+    stored = await storeUpload(kind, bytes, ext, { use: soundtrackUse(c.req.query('use')) });
+  } catch {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json({ error: 'Could not read that file' }, 422);
+  }
   if ('error' in stored) {
     releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
     return c.json(stored, 422);
