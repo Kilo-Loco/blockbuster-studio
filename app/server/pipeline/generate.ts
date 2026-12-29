@@ -168,6 +168,7 @@ export function registerGenerateRunner() {
         break;
       }
       case 'ming_image': {
+        if (loras.length) throw new Error('ming_image does not support LoRAs');
         const inputs = (req.inputAssetIds ?? []).map(requireAsset);
         if (inputs.length > MING_MAX_IMAGES) throw new Error(`ming_image takes at most ${MING_MAX_IMAGES} input images`);
         const size = IMAGE_SIZES[req.aspect];
