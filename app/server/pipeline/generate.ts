@@ -355,8 +355,12 @@ export function registerGenerateRunner() {
         if (!control && !sheetAsset) throw Object.assign(new Error('ltx_ic needs a control video (controlVideoAssetId) or a reference sheet (referenceSheetAssetId)'), { status: 400 });
         const ref = req.referenceAssetIds?.[0] ? requireAsset(req.referenceAssetIds[0]) : undefined;
         const quality = req.quality ?? 'fast';
+        const layout = req.controlMode === 'layout';
+        if (layout && (!control || !ref)) throw Object.assign(new Error('controlMode "layout" needs the 3D animation (controlVideoAssetId) and a finished-looking first frame (referenceAssetIds)'), { status: 400 });
+        if (layout && !(await computeFileAvailability(ctx.comfy)).ltx_layout) throw Object.assign(new Error('Playblast-to-film is not installed on this pod: set DOWNLOAD_LTX_LAYOUT_MODELS=true (gated, accept its terms on Hugging Face first)'), { status: 400 });
         const plan = await prepareLtxIcRender({
           comfy: ctx.comfy,
+          layout,
           aspect: req.aspect,
           quality,
           durationSec: req.durationSec ?? 5,
@@ -389,6 +393,7 @@ export function registerGenerateRunner() {
             loras: loras.filter((l) => l.family === 'ltx2'),
             twoStage,
             controlStrength: req.controlStrength,
+            layout,
             keyframes,
             referenceSheetVideo: sheetName,
             audioFile: icAudioFile,

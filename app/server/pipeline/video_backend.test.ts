@@ -219,7 +219,7 @@ describe('resolveVideoModel', () => {
     upscale_4k: false,
     sound: false,
     minimax_h3: false,
-    ltx_2_5: false,
+    ltx_layout: false, ltx_2_5: false,
   };
   const group = (id: ModelGroupStatus['id'], enabled: boolean): ModelGroupStatus => ({ id, label: id, ready: false, enabled, downloadedBytes: 0, totalBytes: 1 });
 
@@ -427,6 +427,29 @@ describe('buildLtxIc keyframes and end frame', () => {
     expect(nodes.filter((n) => n.class_type === 'LTXVCropGuides')).toHaveLength(2); // stage 1 (control) + stage 2 (keyframe)
     const stage2Guide = nodes.filter((n) => n.class_type === 'LTXVAddGuide').at(-1)!;
     expect(stage2Guide.inputs.strength).toBe(1); // reapplied at full strength in stage 2
+  });
+});
+
+describe('buildLtxIc layout (3D animation to finished clip)', () => {
+  const base = { prompt: 'a man falls', width: 1920, height: 1088, length: 73, seed: 1, controlVideo: 'anim.mp4', refImage: 'first.png', layout: true };
+
+  it('swaps in the Layout-To-Render LoRA and never extracts edges, even when canny is asked for', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, preprocess: 'canny' }));
+    expect(nodes.filter((n) => n.class_type === 'LoraLoaderModelOnly').map((n) => n.inputs.lora_name)).toEqual([MODEL_FILES.ltx.icLoraLayout]);
+    expect(nodes.some((n) => n.class_type === 'Canny')).toBe(false);
+  });
+
+  it('gives stage 2 the animation and the first frame again, then crops the guide off', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, twoStage: true }));
+    expect(nodes.filter((n) => n.class_type === 'LTXVAddGuide' && n.inputs.iclora_parameters)).toHaveLength(2);
+    expect(nodes.filter((n) => n.class_type === 'LTXVImgToVideoInplace')).toHaveLength(1);
+    expect(nodes.filter((n) => n.class_type === 'LTXVCropGuides')).toHaveLength(2);
+  });
+
+  it('leaves the plain control graph alone: union-control LoRA, its guide only in stage 1', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, layout: false, twoStage: true }));
+    expect(nodes.filter((n) => n.class_type === 'LoraLoaderModelOnly').map((n) => n.inputs.lora_name)).toEqual([MODEL_FILES.ltx.icLora]);
+    expect(nodes.filter((n) => n.class_type === 'LTXVAddGuide' && n.inputs.iclora_parameters)).toHaveLength(1);
   });
 });
 

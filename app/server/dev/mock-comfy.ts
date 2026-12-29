@@ -390,6 +390,7 @@ const LTX = process.env.MOCK_LTX === '1' ? MODEL_FILES.ltx : undefined;
 const VACE = process.env.MOCK_WAN_VACE === '1' ? MODEL_FILES.vace : undefined;
 const LTX_IC = process.env.MOCK_LTX_IC === '1';
 const LTX_INGREDIENTS = process.env.MOCK_LTX_INGREDIENTS === '1';
+const LTX_LAYOUT = process.env.MOCK_LTX_LAYOUT === '1';
 const UPSCALE = process.env.MOCK_UPSCALE === '1';
 const ALL_UNET_FILES = [MODEL_FILES.zimage.unet, MODEL_FILES.qwenEdit.unet, MODEL_FILES.animate.unet, ...(H3 ? [H3.unet] : []), ...(LTX ? [LTX.unet] : [])];
 const SOUND = process.env.MOCK_SOUND === '1' ? MODEL_FILES.stableAudio : undefined;
@@ -415,6 +416,7 @@ const ALL_LORA_FILES = [
   MODEL_FILES.wan.t2vLightningLow,
   ...(LTX && LTX_IC ? [LTX.icLora] : []),
   ...(LTX && LTX_INGREDIENTS ? [LTX.icLoraIngredients] : []),
+  ...(LTX && LTX_LAYOUT ? [LTX.icLoraLayout] : []),
 ];
 
 // diffusion_models folder also hosts the Wan unet-style checkpoints.
@@ -442,7 +444,7 @@ function buildObjectInfo(): Record<string, unknown> {
         }
       : {}),
     ...(VACE ? { WanVaceToVideo: { input: { required: {} } } } : {}),
-    ...(LTX && (LTX_IC || LTX_INGREDIENTS) ? { GetICLoRAParameters: { input: { required: {} } } } : {}),
+    ...(LTX && (LTX_IC || LTX_INGREDIENTS || LTX_LAYOUT) ? { GetICLoRAParameters: { input: { required: {} } } } : {}),
     ...(SOUND ? { CheckpointLoaderSimple: { input: { required: { ckpt_name: [[SOUND.checkpoint]] } } } } : {}),
     ...(UPSCALE ? { SeedVR2LoadDiTModel: { input: { required: {} } }, SeedVR2LoadVAEModel: { input: { required: {} } }, SeedVR2VideoUpscaler: { input: { required: {} } } } : {}),
   };

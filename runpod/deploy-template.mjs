@@ -50,6 +50,7 @@ const GROUP_ENV = {
   ltx: 'DOWNLOAD_LTX_MODELS',
   ltx_ic: 'DOWNLOAD_LTX_IC_MODELS',
   ltx_ingredients: 'DOWNLOAD_LTX_INGREDIENTS_MODELS',
+  ltx_layout: 'DOWNLOAD_LTX_LAYOUT_MODELS',
   voice: 'DOWNLOAD_VOICE_MODELS',
   perform: 'DOWNLOAD_PERFORM_MODELS',
   // Opt-in (restricted licenses, or slow): every preset ships them as false so they show up under Set overrides.

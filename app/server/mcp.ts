@@ -900,6 +900,7 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
         compare: z.boolean().default(false).describe('Also render the same clip without the LoRAs'),
         startImageAssetId: z.string().optional().describe('Image asset the clip starts on (default: text only)'),
         endImageAssetId: z.string().optional().describe('Image asset the clip ends on (needs startImageAssetId)'),
+        playblastAssetId: z.string().optional().describe("Video asset of a 3D animation of one shot (no cuts, up to 10 s; textured or gray) to finish: the clip keeps its camera, placement, motion and length, and startImageAssetId (required) is its first frame in the finished look. Describe the finished picture in the prompt, never the 3D render. 16:9 at hd renders at 1080p up to 5.7 s. LTX-2.5 only; needs DOWNLOAD_LTX_LAYOUT_MODELS"),
         aspect: z.enum(ASPECTS).default('16:9'),
         durationSec: z.number().int().default(5).describe('Seconds; studio_status clipSeconds lists the lengths of the default model'),
         quality: z.enum(['fast', 'hd']).default('fast').describe("'fast' (≈480p) or 'hd' (720p, several times slower)"),
@@ -910,10 +911,11 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     },
     async (args) => {
       const a = args as {
-        prompt: string; loras: LoraArg[]; compare: boolean; startImageAssetId?: string; endImageAssetId?: string; aspect: string;
+        prompt: string; loras: LoraArg[]; compare: boolean; startImageAssetId?: string; endImageAssetId?: string; playblastAssetId?: string; aspect: string;
         durationSec: number; quality: 'fast' | 'hd'; cameraMove?: string; seed?: number; videoModel?: VideoModelId;
       };
       if (a.compare && !a.loras.length) throw new ToolError('compare needs at least one LoRA in loras.');
+      if (a.playblastAssetId && !a.startImageAssetId) throw new ToolError("playblastAssetId needs a startImageAssetId: the animation's first frame in the finished look.");
       if (a.endImageAssetId && !a.startImageAssetId) throw new ToolError('endImageAssetId needs a startImageAssetId too.');
       const picked = await resolveLoras(a.loras);
       const image = picked.find((p) => !isVideoLora(p.lora));
@@ -927,9 +929,17 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       const model = needed ?? a.videoModel ?? info.videoModel;
       if (!model) throw new ToolError('No video model is ready on this pod yet (studio_status shows downloads).');
       if (!info.videoModels.includes(model)) throw new ToolError(`${VIDEO_MODEL_LABEL[model]} is not installed on this pod. Installed: ${info.videoModels.map((m) => VIDEO_MODEL_LABEL[m]).join(', ') || 'none'}.`);
+      let clipSec = a.durationSec;
+      if (a.playblastAssetId) {
+        if (model !== 'ltx_2_5') throw new ToolError(`playblastAssetId works with ${VIDEO_MODEL_LABEL.ltx_2_5} only.`);
+        const playblast = await call<Asset>('GET', `/api/assets/${encodeURIComponent(a.playblastAssetId)}`);
+        if (playblast.kind !== 'video') throw new ToolError(`playblastAssetId must be a video (${a.playblastAssetId} is ${playblast.kind}).`);
+        clipSec = playblast.durationSec ?? a.durationSec;
+        if (clipSec > 10) throw new ToolError(`The animation is ${clipSec.toFixed(1)} s; send one shot of up to 10 s at a time.`);
+      }
       const lengths = durationsFor(model, { quality: a.quality, vramTotalMB: info.comfy.vramTotalMB });
       const [min, max] = [lengths[0]!, lengths[lengths.length - 1]!];
-      if (a.durationSec < min || a.durationSec > max) throw new ToolError(`${VIDEO_MODEL_LABEL[model]} makes clips of ${min}-${max} s at quality "${a.quality}" on this GPU (got ${a.durationSec}).`);
+      if (!a.playblastAssetId && (a.durationSec < min || a.durationSec > max)) throw new ToolError(`${VIDEO_MODEL_LABEL[model]} makes clips of ${min}-${max} s at quality "${a.quality}" on this GPU (got ${a.durationSec}).`);
       for (const id of [a.startImageAssetId, a.endImageAssetId]) {
         if (id && (await call<Asset>('GET', `/api/assets/${encodeURIComponent(id)}`)).kind !== 'image') throw new ToolError(`Asset ${id} is not an image.`);
       }
@@ -937,14 +947,22 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
       const seed = resolveSeed(a.seed);
       const render = (loras: LoraRef[]) =>
         call<Job>('POST', '/api/generate', {
-          engine: a.startImageAssetId ? 'wan_i2v' : 'wan_t2v', // engine ids are historical: videoModel decides what renders
+          ...(a.playblastAssetId
+            ? {
+                controlVideoAssetId: a.playblastAssetId,
+                controlMode: 'layout',
+                referenceAssetIds: [a.startImageAssetId],
+                keyframes: a.endImageAssetId ? [{ assetId: a.endImageAssetId, timeSec: clipSec }] : undefined,
+              }
+            : {}),
+          engine: a.playblastAssetId ? 'ltx_ic' : a.startImageAssetId ? 'wan_i2v' : 'wan_t2v', // engine ids are historical: videoModel decides what renders
           prompt: a.prompt,
           aspect: a.aspect,
           count: 1,
           seed,
           loras,
-          inputAssetIds: a.startImageAssetId ? [a.startImageAssetId, ...(a.endImageAssetId ? [a.endImageAssetId] : [])] : undefined,
-          durationSec: a.durationSec,
+          inputAssetIds: a.startImageAssetId && !a.playblastAssetId ? [a.startImageAssetId, ...(a.endImageAssetId ? [a.endImageAssetId] : [])] : undefined,
+          durationSec: clipSec,
           quality: a.quality,
           cameraMove: a.cameraMove,
           videoModel: model,

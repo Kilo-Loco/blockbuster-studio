@@ -103,6 +103,22 @@
       ]
     },
     {
+      "id": "ltx_layout",
+      "label": "LTX-2.5 IC-LoRA Layout To Render (3D animation + first frame → finished video)",
+      "env": "DOWNLOAD_LTX_LAYOUT_MODELS",
+      "default": false,
+      "$comment": "Opt-in. Requires the 'ltx' group's files too. Gated: accept its terms on Hugging Face and set HF_TOKEN.",
+      "license": "LTX-2.x Community License (same terms as the 'ltx' group). https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x",
+      "files": [
+        {
+          "repo": "Lightricks/LTX-2.5-22b-IC-LoRA-Layout-To-Render",
+          "path": "ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors",
+          "dest": "loras/ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors",
+          "bytes": 1308787439
+        }
+      ]
+    },
+    {
       "id": "edit",
       "label": "Qwen-Image-Edit 2511 + camera angles (consistency)",
       "env": "DOWNLOAD_EDIT_MODELS",

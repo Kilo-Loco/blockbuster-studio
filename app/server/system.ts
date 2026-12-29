@@ -13,7 +13,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { AI_TOOLKIT_DIR, COMFY_MOCK, DATA_DIR, IS_RUNPOD, MODELS_DIR, MODELS_STATUS_FILE, RUNPOD_POD_ID, RUNPOD_ROOT_DIR, VERSION, WORKSPACE_DIR } from './config';
 import type { ComfyClient } from './comfy/client';
-import { ENGINE_FILES, H3_FILES, LTX_FILES, LTX_INGREDIENTS_FILES } from './comfy/workflows';
+import { ENGINE_FILES, H3_FILES, LTX_FILES, LTX_INGREDIENTS_FILES, LTX_LAYOUT_FILES } from './comfy/workflows';
 import { isLlmConfigured } from './ai/llm';
 import { markMilestone } from './milestones';
 import { installState } from './loras/aiToolkit';
@@ -34,7 +34,7 @@ const ALL_TRUE: Record<EngineId, boolean> = { zimage: true, qwen_edit: true, min
 const ALL_FALSE: Record<EngineId, boolean> = { zimage: false, qwen_edit: false, ming_image: false, qwen_angle: false, wan_i2v: false, wan_t2v: false, wan_animate: false, wan_control: false, wan_vace: false, h3_ref: false, ltx_ic: false, upscale_4k: false, sound: false };
 
 /** Which engines' own model files are present, plus the opt-in MiniMax H3 and LTX-2.5 video backends. */
-export type FileAvailability = Record<EngineId, boolean> & { minimax_h3: boolean; ltx_2_5: boolean };
+export type FileAvailability = Record<EngineId, boolean> & { minimax_h3: boolean; ltx_2_5: boolean; ltx_layout: boolean };
 
 export async function computeFileAvailability(comfy: ComfyClient): Promise<FileAvailability> {
   if (COMFY_MOCK)
@@ -45,7 +45,8 @@ export async function computeFileAvailability(comfy: ComfyClient): Promise<FileA
       minimax_h3: process.env.MOCK_MINIMAX === '1',
       ltx_2_5: process.env.MOCK_LTX === '1',
       wan_vace: process.env.MOCK_WAN_VACE === '1',
-      ltx_ic: process.env.MOCK_LTX_IC === '1' || process.env.MOCK_LTX_INGREDIENTS === '1',
+      ltx_ic: process.env.MOCK_LTX_IC === '1' || process.env.MOCK_LTX_INGREDIENTS === '1' || process.env.MOCK_LTX_LAYOUT === '1',
+      ltx_layout: process.env.MOCK_LTX_LAYOUT === '1',
       upscale_4k: process.env.MOCK_UPSCALE === '1',
       sound: process.env.MOCK_SOUND === '1',
     };
@@ -74,14 +75,15 @@ export async function computeFileAvailability(comfy: ComfyClient): Promise<FileA
     result.h3_ref = result.h3_ref && Boolean(info?.MiniMaxH3ReferenceToVideo);
     result.ltx_2_5 = LTX_FILES.every((f) => available.has(f)) && Boolean(info?.LTXVDualCFGGuider);
     result.wan_vace = result.wan_vace && Boolean(info?.WanVaceToVideo);
-    // ltx_ic covers three independent modes (control video, reference sheet, or both): ready once either the
-    // union-control LoRA or the Ingredients LoRA is installed alongside the base 'ltx' files.
+    // ltx_ic covers independent modes (control video, reference sheet, both, playblast to film): ready once the
+    // union-control, Ingredients or Layout-To-Render LoRA is installed alongside the base 'ltx' files.
     const ltxIngredientsReady = LTX_INGREDIENTS_FILES.every((f) => available.has(f));
-    result.ltx_ic = (result.ltx_ic || ltxIngredientsReady) && Boolean(info?.GetICLoRAParameters);
+    result.ltx_layout = LTX_LAYOUT_FILES.every((f) => available.has(f)) && Boolean(info?.GetICLoRAParameters);
+    result.ltx_ic = (result.ltx_ic || ltxIngredientsReady || result.ltx_layout) && Boolean(info?.GetICLoRAParameters);
     result.upscale_4k = result.upscale_4k && Boolean(info?.SeedVR2VideoUpscaler);
     return result;
   } catch {
-    return { ...ALL_FALSE, minimax_h3: false, ltx_2_5: false };
+    return { ...ALL_FALSE, minimax_h3: false, ltx_2_5: false, ltx_layout: false };
   }
 }
 
@@ -109,7 +111,7 @@ export function resolveVideoModel(files: FileAvailability, models: ModelGroupSta
 }
 
 /** Engine availability where Video / text→video also count as ready when an opt-in backend can render them. */
-function withVideoBackends({ minimax_h3, ltx_2_5, ...files }: FileAvailability): Record<EngineId, boolean> {
+function withVideoBackends({ minimax_h3, ltx_2_5, ltx_layout: _layout, ...files }: FileAvailability): Record<EngineId, boolean> {
   const alt = minimax_h3 || ltx_2_5;
   return { ...files, wan_i2v: files.wan_i2v || alt, wan_t2v: files.wan_t2v || alt };
 }
@@ -136,7 +138,7 @@ const ENGINE_GROUPS: Record<EngineId, ModelGroupId[][]> = {
   wan_control: [['control']],
   wan_vace: [['wan_vace']],
   h3_ref: [['minimax_ref']],
-  ltx_ic: [['ltx', 'ltx_ic'], ['ltx', 'ltx_ingredients']],
+  ltx_ic: [['ltx', 'ltx_ic'], ['ltx', 'ltx_ingredients'], ['ltx', 'ltx_layout']],
   upscale_4k: [['upscale']],
   sound: [['sound']],
 };
