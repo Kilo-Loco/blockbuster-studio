@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildShotPlan, computeMode, resolveGenerateLoras, type ShotContext } from './prompts';
+import { buildShotPlan, isDrawnStyle, computeMode, resolveGenerateLoras, type ShotContext } from './prompts';
 import { defaultLocationMap, placeCamera } from '../../shared/camera';
 import type { Character, Location, Lora, Project, Scene, Shot, Style } from '../../shared/types';
 
@@ -133,6 +133,13 @@ describe('computeMode', () => {
       editEngineAvailable: true,
     };
     expect(computeMode(ctx)).toBe('generate');
+  });
+});
+
+describe('isDrawnStyle', () => {
+  it('tells drawn and animated looks from photographic ones', () => {
+    for (const s of ['Hand-drawn 2D anime film still', 'flat cel shading', 'watercolor illustration', 'claymation', '3D animation']) expect(isDrawnStyle(s), s).toBe(true);
+    for (const s of ['35mm film, anamorphic, teal and orange grade', 'inky blacks, documentary', 'noir', '', undefined]) expect(isDrawnStyle(s), String(s)).toBe(false);
   });
 });
 

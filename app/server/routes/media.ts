@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { assets as assetsRepo, newId } from '../db';
 import { DATA_DIR } from '../config';
 import { emit } from '../events';
-import { imageSize, normalizeAudio, normalizeVideo, probeImageSize, saveAsset } from '../pipeline/media';
+import { cropImage, imageSize, normalizeAudio, normalizeVideo, probeImageSize, saveAsset } from '../pipeline/media';
 import { isAuthenticated } from '../auth';
 import { reviewImage, reviewParams } from '../pipeline/review';
 import { signedPath, signedUploadPath, verifyLink, verifyUploadLink } from '../links';
@@ -307,6 +307,29 @@ mediaRoutes.put('/up/:exp/:sig/:name', async (c) => {
   }
   commitLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes, bytes.length);
   return c.json(stored, 201);
+});
+
+// Cut a region out of an image into a new one, enlarged so it is big enough to use as a reference.
+mediaRoutes.post('/api/assets/:id/crop', async (c) => {
+  const asset = assetsRepo.get(c.req.param('id'));
+  if (!asset) return c.json({ error: 'not found' }, 404);
+  if (asset.kind !== 'image') return c.json({ error: 'only images can be cropped' }, 400);
+  const body = await c.req.json().catch(() => ({}));
+  const box = { x: body.x, y: body.y, w: body.w, h: body.h };
+  if (Object.values(box).some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0) || box.w <= 0 || box.h <= 0 || box.x + box.w > 1.001 || box.y + box.h > 1.001) {
+    return c.json({ error: 'x, y, w and h must be fractions of the image (0 to 1) that stay inside it' }, 400);
+  }
+  const longSide = body.longSide ?? 1024;
+  if (!Number.isInteger(longSide) || longSide < 64 || longSide > 4096) return c.json({ error: 'longSide must be a whole number from 64 to 4096' }, 400);
+  try {
+    const bytes = await cropImage(path.join(DATA_DIR, 'media', asset.file), box, longSide);
+    const cropped = await saveAsset({ kind: 'image', origin: asset.origin === 'upload' ? 'upload' : 'generated', ext: 'png', bytes, projectId: asset.projectId, params: { croppedFrom: asset.id, ...box } });
+    emit({ type: 'asset', asset: cropped });
+    return c.json(cropped, 201);
+  } catch (err) {
+    console.error('[crop]', err);
+    return c.json({ error: 'Could not crop that image' }, 422);
+  }
 });
 
 mediaRoutes.get('/api/assets', (c) => {

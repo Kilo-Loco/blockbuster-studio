@@ -61,9 +61,9 @@ export function openApiDocument() {
       '/api/projects/{id}': {
         get: { summary: 'Scenes and shots with their status, frames and clips', parameters: [id('id')], responses: { ...ok('ProjectDetail', { type: 'object' }), ...errors } },
         patch: {
-          summary: 'Change a project (export grade/upscale, mode)',
+          summary: 'Change a project (look, export grade/upscale, mode)',
           parameters: [id('id')],
-          requestBody: { content: json({ type: 'object', properties: { mode: { enum: ['previs', 'script'] }, grade: { enum: ['none', 'film'] }, upscale: { enum: ['none', '4k'] } } }) },
+          requestBody: { content: json({ type: 'object', properties: { styleId: { type: ['string', 'null'], description: 'A style from POST /api/styles { name, prompt }, added to every picture and clip prompt' }, mode: { enum: ['previs', 'script'] }, grade: { enum: ['none', 'film'] }, upscale: { enum: ['none', '4k'] } } }) },
           responses: { ...ok('Project', { type: 'object' }), ...errors },
         },
       },
@@ -88,6 +88,18 @@ export function openApiDocument() {
           parameters: [id('id')],
           requestBody: { content: json({ type: 'object', properties: { what: { enum: ['keyframes', 'videos', 'all'] }, sceneId: { type: 'string', description: "Only this scene's shots" }, onlyMissing: { type: 'boolean' } } }) },
           responses: { ...jobCreated(true), ...errors },
+        },
+      },
+      '/api/projects/{id}/storyboard-sheet': {
+        post: {
+          summary: 'Make a storyboard sheet: one captioned page of the cast, locations and shot frames',
+          description: 'Uses pictures already rendered, so it takes about a second. At most 24 shots; pass a sceneId for longer films. The page is an image asset.',
+          parameters: [id('id')],
+          requestBody: { content: json({ type: 'object', properties: { sceneId: { type: 'string', description: "Only this scene's shots" } } }) },
+          responses: {
+            ...ok('The sheet', { type: 'object', properties: { asset: { type: 'object' }, shots: { type: 'integer' }, missingFrames: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the shots with no frame yet' } } }, '201'),
+            ...errors,
+          },
         },
       },
       '/api/scenes/{id}': {
@@ -240,6 +252,14 @@ export function openApiDocument() {
           summary: 'A link that takes file uploads without credentials for 15 minutes',
           description: 'curl -T face.png "<url>face.png" (the url ends in a slash; add the file name, and ?use=soundtrack to keep audio whole). Answers with the new asset.',
           responses: { ...ok('Link', { type: 'object', properties: { url: { type: 'string' }, path: { type: 'string' }, expiresAt: { type: 'string' } } }), ...errors },
+        },
+      },
+      '/api/assets/{id}/crop': {
+        post: {
+          summary: 'Cut a region out of an image into a new, enlarged image asset',
+          parameters: [id('id')],
+          requestBody: { required: true, content: json({ type: 'object', required: ['x', 'y', 'w', 'h'], properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number', description: 'Fractions of the image, 0 to 1' }, longSide: { type: 'integer', minimum: 64, maximum: 4096, default: 1024 } } }) },
+          responses: { ...ok('Asset', { type: 'object' }, '201'), ...errors },
         },
       },
       '/api/assets/{id}/link': {

@@ -313,6 +313,20 @@ export async function fitImageToFrame(src: string, width: number, height: number
   }
 }
 
+/** Cut a region (fractions of the image) out of an image and scale it so its long side is `longSide` → PNG bytes. */
+export async function cropImage(src: string, box: { x: number; y: number; w: number; h: number }, longSide: number): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-crop-'));
+  const out = path.join(dir, 'crop.png');
+  try {
+    const crop = `crop=w='max(1,min(iw,round(iw*${box.w})))':h='max(1,min(ih,round(ih*${box.h})))':x='iw*${box.x}':y='ih*${box.y}':exact=1`;
+    const scale = `scale=w='if(gte(iw,ih),${longSide},-2)':h='if(gte(iw,ih),-2,${longSide})':flags=lanczos`;
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-vf', `${crop},${scale}`, '-frames:v', '1', out]);
+    return await fs.readFile(out);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** The size of an image ffmpeg can decode, or undefined when the bytes aren't one. */
 export async function imageSize(bytes: Buffer): Promise<{ width: number; height: number } | undefined> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-probe-'));

@@ -25,6 +25,7 @@ import { generateBreakdown, applyBreakdown } from '../ai/breakdown';
 import { MAX_UPLOAD_VIDEO_SEC } from '../pipeline/media';
 import { previsShotDurations } from '../pipeline/previs';
 import { sceneCastIds } from '../pipeline/reference_sheet';
+import { buildStoryboardSheet } from '../pipeline/storyboard_sheet';
 import { parsePrevisSequences, previsCutsFromShots } from '../../shared/previs';
 import type { ComfyClient } from '../comfy/client';
 import type { BreakdownDraft, Character, ID, Job, Project, ProjectDetail, Scene, Shot } from '../../shared/types';
@@ -280,6 +281,12 @@ export function projectsRoutes(comfy: ComfyClient) {
     if (!scene) return c.json({ error: 'not found' }, 404);
     const job = enqueue({ type: 'scene_reference_sheet', title: `Reference sheet: ${scene.title}`, params: { sceneId: scene.id }, projectId: scene.projectId });
     return c.json(withStatusUrl(job), 202);
+  });
+
+  /** One readable page of the cast, locations and every shot's frame, to check before rendering clips. */
+  app.post('/api/projects/:id/storyboard-sheet', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { sceneId?: string };
+    return c.json(await buildStoryboardSheet(c.req.param('id'), body.sceneId || undefined), 201);
   });
 
   app.post('/api/projects/:id/scenes/reorder', async (c) => {

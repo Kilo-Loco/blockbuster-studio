@@ -768,6 +768,12 @@ function rowToProject(r: any): Project {
   };
 }
 
+/** The style a project's pictures and clips are made in, if it has one. */
+export function projectStyle(projectId: ID | undefined): Style | undefined {
+  const styleId = projectId ? projects.get(projectId)?.styleId : undefined;
+  return styleId ? styles.get(styleId) : undefined;
+}
+
 export const projects = {
   create(p: Partial<Project>): Project {
     const id = p.id ?? newId();

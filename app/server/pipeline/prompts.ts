@@ -16,6 +16,14 @@ import type {
 import { angleKey, anglePrompt, completeBlocking, defaultLocationMap, projectMarks, shotAngle, type ScreenPlacement } from '../../shared/camera';
 import { CAMERA_MOVE_BY_ID, SHOT_SIZE_BY_ID } from '../../shared/presets';
 
+const DRAWN_STYLE =
+  /\b(anime|manga|cartoon\w*|comics?|cel[- ]?shad\w*|(hand|pencil)[- ]?drawn|drawings?|illustrat\w*|paint(ed|ing|ings|erly)|watercolou?rs?|sketch\w*|ink(ed)? (outlines?|lines?|wash)|claymation|clay|stop[- ]motion|puppets?|pixel art|low[- ]poly|3d[- ](render\w*|animat\w*)|animat(ed|ion))\b/i;
+
+/** A look that isn't photographic. Prompts then leave out "photorealistic", which pulls a drawn frame back to a photo. */
+export function isDrawnStyle(stylePrompt: string | undefined): boolean {
+  return DRAWN_STYLE.test(stylePrompt ?? '');
+}
+
 export interface ShotContext {
   project: Project;
   scene: Scene;
@@ -176,7 +184,8 @@ export function buildShotPlan(ctx: ShotContext): ShotPlan {
       sentence(frameAction),
       sentence(`${capitalize(shotSizePhrase)}, ${timeOfDayPhrase}`),
       sentence(stylePrompt),
-      'Keep the environment from image 1 unchanged and keep each person\'s face, hair and clothing exactly as in their reference image. Cinematic film still, photorealistic.',
+      'Keep the environment from image 1 unchanged and keep each person\'s face, hair and clothing exactly as in their reference image.',
+      isDrawnStyle(stylePrompt) ? '' : 'Cinematic film still, photorealistic.',
     ]
       .filter(Boolean)
       .join(' ');
@@ -190,7 +199,7 @@ export function buildShotPlan(ctx: ShotContext): ShotPlan {
       .filter(Boolean)
       .join(' ');
     keyframePrompt = [
-      sentence(`Cinematic film still, ${shotSizePhrase}, ${angle.azimuth}, ${angle.elevation}`),
+      sentence(`${isDrawnStyle(stylePrompt) ? 'Film still' : 'Cinematic film still'}, ${shotSizePhrase}, ${angle.azimuth}, ${angle.elevation}`),
       sentence(`${ctx.location?.description ?? ctx.scene.description}, ${timeOfDayPhrase}`),
       charParts,
       headCount,
