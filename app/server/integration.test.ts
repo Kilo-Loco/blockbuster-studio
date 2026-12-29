@@ -132,6 +132,12 @@ describe('integration: server + mock ComfyUI', () => {
     expect((await res.json()).error).toContain('"fast" or "hd"');
   });
 
+  it('rejects an unknown aspect with 400 instead of a failed job', async () => {
+    const res = await api('/api/generate', { method: 'POST', body: JSON.stringify({ engine: 'zimage', prompt: 'x', aspect: '3:2' }) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('aspect must be one of');
+  });
+
   it('runs a zimage generate job end to end and produces 2 assets', async () => {
     const genRes = await api('/api/generate', {
       method: 'POST',
@@ -363,6 +369,15 @@ describe('guided previs flow: project mode, scene castIds, previs import, render
     expect((await toScript.json()).mode).toBe('script');
   });
 
+  it('validates project aspect on create and update', async () => {
+    expect((await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Bad aspect', aspect: '1.91' }) })).status).toBe(400);
+    const created = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Portrait film', aspect: '4:5' }) })).json();
+    expect(created.aspect).toBe('4:5');
+    expect((await api(`/api/projects/${created.id}`, { method: 'PATCH', body: JSON.stringify({ aspect: '3:2' }) })).status).toBe(400);
+    const wide = await api(`/api/projects/${created.id}`, { method: 'PATCH', body: JSON.stringify({ aspect: '1.91:1' }) });
+    expect((await wide.json()).aspect).toBe('1.91:1');
+  });
+
   it('validates scene castIds and falls back the reference sheet to the union of shot characters when unset', async () => {
     const project = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Cast film', aspect: '16:9' }) })).json();
     const scene = await (await api(`/api/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ title: 'INT. STUDIO - DAY' }) })).json();
@@ -424,6 +439,27 @@ describe('guided previs flow: project mode, scene castIds, previs import, render
     const tooMany = await api(`/api/scenes/${scene.id}/previs/import`, { method: 'POST', body: JSON.stringify({ sequences }) });
     expect(tooMany.status).toBe(409);
     expect((await tooMany.json()).error).toMatch(/5 shots but the previs has 4/);
+  });
+
+  it('keeps a whole-scene previs longer than 30 s, and refuses to import shots past the end of the video', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-previs-'));
+    const file = path.join(dir, 'sky.mp4');
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=4:d=35', '-pix_fmt', 'yuv420p', file]);
+    const form = new FormData();
+    form.set('file', new File([fs.readFileSync(file)], 'sky.mp4', { type: 'video/mp4' }));
+    const asset = await (await api('/api/uploads', { method: 'POST', body: form })).json();
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(asset.durationSec).toBeCloseTo(35, 0);
+
+    const project = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Long previs', aspect: '16:9' }) })).json();
+    const scene = await (await api(`/api/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ title: 'EXT. SKY' }) })).json();
+    await api(`/api/scenes/${scene.id}`, { method: 'PATCH', body: JSON.stringify({ previsAssetId: asset.id, previsDepthAssetId: asset.id }) });
+    const seq = (end: number) => ({ sequences: [{ name: 'sky', shots: [{ start_s: 0, end_s: 27 }, { start_s: 27, end_s: end }] }] });
+    const short = await api(`/api/scenes/${scene.id}/previs/import`, { method: 'POST', body: JSON.stringify({ sequences: seq(43) }) });
+    expect(short.status).toBe(400);
+    expect((await short.json()).error).toMatch(/35\.0 s but this sequence needs 43\.0 s/);
+    const ok = await (await api(`/api/scenes/${scene.id}/previs/import`, { method: 'POST', body: JSON.stringify({ sequences: seq(35) }) })).json();
+    expect(ok.shots.map((s: { durationSec: number }) => s.durationSec)).toEqual([27, 8]);
   });
 
   it('picks a sequence by index, and the old top-level { shots: [...] } shape still works', async () => {

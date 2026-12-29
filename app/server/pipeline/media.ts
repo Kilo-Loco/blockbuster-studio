@@ -199,6 +199,15 @@ export function toLoraFiles(refs: LoraRef[] | undefined): LoraFile[] {
   return files;
 }
 
+export async function hasAudioStream(file: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', file]);
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Upload an existing asset's file to ComfyUI so it can be used as a LoadImage input. */
 export async function uploadAssetToComfy(comfy: ComfyClient, asset: Asset): Promise<string> {
   const bytes = await fs.readFile(assetDiskPath(asset));
@@ -224,7 +233,27 @@ export async function backfillImageThumbs(): Promise<number> {
   return made;
 }
 
-/** Transcode an uploaded video to H.264/AAC MP4 (≤30 s, ≤1080p long side). Returns undefined without ffmpeg. */
+/** Longest part kept of an uploaded video that has to be converted: a whole scene's previs fits (its shots are cut from it). */
+export const MAX_UPLOAD_VIDEO_SEC = 120;
+
+/** Whether a video already plays everywhere as it is: H.264 4:2:0 up to 1080p and 30 fps, with AAC sound or none. */
+async function playsAsIs(file: string): Promise<boolean> {
+  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate', '-of', 'json', file]);
+  const streams = (JSON.parse(stdout).streams ?? []) as { codec_type?: string; codec_name?: string; pix_fmt?: string; width?: number; height?: number; avg_frame_rate?: string }[];
+  const video = streams.filter((s) => s.codec_type === 'video');
+  const [num, den] = (video[0]?.avg_frame_rate ?? '').split('/').map(Number);
+  return (
+    video.length === 1 &&
+    video[0]!.codec_name === 'h264' &&
+    video[0]!.pix_fmt === 'yuv420p' &&
+    Math.max(video[0]!.width ?? Infinity, video[0]!.height ?? Infinity) <= 1920 &&
+    num! / (den || 1) <= 30.01 &&
+    streams.every((s) => s.codec_type !== 'audio' || s.codec_name === 'aac')
+  );
+}
+
+/** Uploaded video → H.264/AAC MP4. One that already plays everywhere, such as a finished film, keeps its picture and
+ *  whole length; anything else is transcoded (≤ MAX_UPLOAD_VIDEO_SEC, ≤1080p long side). Returns undefined without ffmpeg. */
 export async function normalizeVideo(bytes: Buffer, ext: string): Promise<Buffer | undefined> {
   if (!(await hasFfmpeg())) return undefined;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-upload-'));
@@ -232,8 +261,12 @@ export async function normalizeVideo(bytes: Buffer, ext: string): Promise<Buffer
   const dst = path.join(dir, 'out.mp4');
   try {
     await fs.writeFile(src, bytes);
+    if (await playsAsIs(src).catch(() => false)) {
+      await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', dst]);
+      return await fs.readFile(dst);
+    }
     await execFileAsync('ffmpeg', [
-      '-y', '-loglevel', 'error', '-i', src, '-t', '30',
+      '-y', '-loglevel', 'error', '-i', src, '-t', String(MAX_UPLOAD_VIDEO_SEC),
       '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',fps='min(30,source_fps)'",
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', dst,
@@ -244,16 +277,17 @@ export async function normalizeVideo(bytes: Buffer, ext: string): Promise<Buffer
   }
 }
 
-/** Normalize an uploaded voice clip (browser WebM/Opus, iPhone M4A, MP3, …) to what Qwen3-TTS clones from
- *  best: 24 kHz mono 16-bit WAV, at most 30 s. Undefined without ffmpeg. */
-export async function normalizeAudio(bytes: Buffer, ext: string): Promise<Buffer | undefined> {
+/** Normalize uploaded audio (browser WebM/Opus, iPhone M4A, MP3, …) to WAV. A voice clip becomes what Qwen3-TTS
+ *  clones from best: 24 kHz mono, at most 30 s. Music or an effect for add_soundtrack stays whole, in 48 kHz stereo.
+ *  Undefined without ffmpeg. */
+export async function normalizeAudio(bytes: Buffer, ext: string, use: 'voice' | 'soundtrack' = 'voice'): Promise<Buffer | undefined> {
   if (!(await hasFfmpeg())) return undefined;
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-audio-'));
   const src = path.join(dir, `in.${ext || 'bin'}`);
   const dst = path.join(dir, 'out.wav');
   try {
     await fs.writeFile(src, bytes);
-    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-t', '30', '-vn', '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', dst]);
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, ...(use === 'soundtrack' ? ['-ac', '2', '-ar', '48000'] : ['-t', '30', '-ac', '1', '-ar', '24000']), '-vn', '-c:a', 'pcm_s16le', dst]);
     return await fs.readFile(dst);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -274,6 +308,36 @@ export async function fitImageToFrame(src: string, width: number, height: number
       '-frames:v', '1', out,
     ]);
     return await fs.readFile(out);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Cut a region (fractions of the image) out of an image and scale it so its long side is `longSide` → PNG bytes. */
+export async function cropImage(src: string, box: { x: number; y: number; w: number; h: number }, longSide: number): Promise<Buffer> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-crop-'));
+  const out = path.join(dir, 'crop.png');
+  try {
+    const crop = `crop=w='max(1,min(iw,round(iw*${box.w})))':h='max(1,min(ih,round(ih*${box.h})))':x='iw*${box.x}':y='ih*${box.y}':exact=1`;
+    const scale = `scale=w='if(gte(iw,ih),${longSide},-2)':h='if(gte(iw,ih),-2,${longSide})':flags=lanczos`;
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-vf', `${crop},${scale}`, '-frames:v', '1', out]);
+    return await fs.readFile(out);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The size of an image ffmpeg can decode, or undefined when the bytes aren't one. */
+export async function imageSize(bytes: Buffer): Promise<{ width: number; height: number } | undefined> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-probe-'));
+  const file = path.join(dir, 'image');
+  try {
+    await fs.writeFile(file, bytes);
+    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height', '-of', 'json', file]);
+    const s = JSON.parse(stdout).streams?.[0];
+    return ['png', 'mjpeg', 'webp'].includes(s?.codec_name) && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : undefined;
+  } catch {
+    return undefined;
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -397,12 +461,12 @@ export async function composeReferenceSheetImage(panels: { path?: string; x: num
   }
 }
 
-/** Re-time a video to `fps` (keeps audio) → MP4 bytes. */
-export async function resampleVideo(src: string, fps: number): Promise<Buffer> {
+/** Re-time a video to `fps` (keeps audio), at most `maxSec` seconds → MP4 bytes. */
+export async function resampleVideo(src: string, fps: number, maxSec: number): Promise<Buffer> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-fps-'));
   const out = path.join(dir, 'out.mp4');
   try {
-    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-vf', `fps=${fps}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', out]);
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-t', String(maxSec), '-vf', `fps=${fps}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', out]);
     return await fs.readFile(out);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });

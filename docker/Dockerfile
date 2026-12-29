@@ -60,7 +60,8 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version && npm --version
 
 # --- ComfyUI, pinned commit, core nodes plus one pinned custom node pack (SeedVR2, below) ---
-ARG COMFYUI_COMMIT=1568e6cfd04586a4b3c4e1817ea7dde09b1bf9e7
+# v0.38.0: the first release with Ming-Image support.
+ARG COMFYUI_COMMIT=6b747c0428c343e1417219641db93a4fb7cb69ae
 RUN git clone https://github.com/Comfy-Org/ComfyUI.git /opt/ComfyUI \
     && cd /opt/ComfyUI \
     && git checkout ${COMFYUI_COMMIT}

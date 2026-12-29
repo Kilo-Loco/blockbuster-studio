@@ -1,6 +1,12 @@
 // The 'generate' job type: the Studio composer's free-form request across all engines.
 // See docs/API.md "Engine semantics for POST /api/generate".
 import type { Job, GenerateRequest } from '../../shared/types';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { VideoModel } from './video_backend';
 import { registerRunner, type RunnerContext } from './queue';
 import { assets as assetsRepo } from '../db';
 import {
@@ -10,6 +16,8 @@ import {
   buildLtxIc,
   buildMiniMaxH3Ref,
   buildQwenEdit,
+  buildMingImage,
+  MING_MAX_IMAGES,
   buildWanAnimate2,
   buildWanFunControl,
   buildWanVace,
@@ -23,7 +31,7 @@ import { formatLtxPrompt } from './ltx_prompt';
 import { prepareLtxIcRender } from './ltx_ic_render';
 import { clampDuration, refVideoHdFit } from '../../shared/presets';
 import { CAMERA_MOVE_BY_ID, IMAGE_SIZES, VIDEO_SIZES, WAN_FPS, WAN_NEGATIVE, framesForDuration } from '../../shared/presets';
-import { pickVideoModel, renderClip, type ClipRequest, type ClipResult } from './video_backend';
+import { ltxClipSeconds, pickVideoModel, renderClip, type ClipRequest, type ClipResult } from './video_backend';
 import {
   assetDiskPath,
   compositeReferenceImages,
@@ -38,6 +46,11 @@ import {
 } from './media';
 import { computeFileAvailability, isEngineAvailable } from '../system';
 
+/** Longest part of a recording Perform uses, in seconds. */
+const PERFORM_MAX_SEC = 30;
+
+const execFileAsync = promisify(execFile);
+
 function requireAsset(id: string) {
   const asset = assetsRepo.get(id);
   if (!asset) throw new Error(`Input asset ${id} not found`);
@@ -51,7 +64,7 @@ async function uploadInputs(ctx: RunnerContext, ids: string[] | undefined): Prom
   return names;
 }
 
-function clipRequest(req: GenerateRequest, prompt: string, seed: number, loras: LoraFile[], startImage?: string, endImage?: string): ClipRequest {
+function clipRequest(req: GenerateRequest, prompt: string, seed: number, loras: LoraFile[], startImage?: string, endImage?: string, audioFile?: string): ClipRequest {
   return {
     prompt,
     negativePrompt: req.negativePrompt || WAN_NEGATIVE,
@@ -62,7 +75,27 @@ function clipRequest(req: GenerateRequest, prompt: string, seed: number, loras: 
     startImage,
     endImage,
     loras,
+    audioFile,
   };
+}
+
+/** wan_i2v + audioAssetId on LTX-2.5: the audio asset padded/trimmed to the clip length as a 48 kHz stereo WAV in
+ *  ComfyUI's input folder (same shape as the dialogue-line path in shot_video.ts, minus the room filter).
+ *  `clipSec` overrides the derived clip length (e.g. the ltx_ic render plan's actual length). */
+async function soundtrackForClip(ctx: RunnerContext, req: GenerateRequest, model: VideoModel, clipSec?: number): Promise<string | undefined> {
+  if (!req.audioAssetId) return undefined;
+  if (model !== 'ltx_2_5') throw Object.assign(new Error('audioAssetId needs the LTX-2.5 video model'), { status: 400 });
+  const asset = assetsRepo.get(req.audioAssetId);
+  if (!asset || asset.kind !== 'audio') throw Object.assign(new Error('audioAssetId must be an audio asset'), { status: 400 });
+  const sec = clipSec ?? (await ltxClipSeconds(ctx.comfy, req.durationSec ?? 5, req.quality ?? 'fast'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-track-'));
+  const out = path.join(dir, 'track.wav');
+  try {
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-i', assetDiskPath(asset), '-af', `apad=whole_dur=${sec},atrim=0:${sec}`, '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', out]);
+    return await ctx.comfy.uploadImage(await fs.readFile(out), `track_${asset.id}.wav`);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function saveClip(ctx: RunnerContext, job: Job, req: GenerateRequest, clip: ClipResult, prompt: string, engine: 'wan_i2v' | 'wan_t2v', seed: number) {
@@ -134,6 +167,35 @@ export function registerGenerateRunner() {
         }
         break;
       }
+      case 'ming_image': {
+        if (loras.length) throw new Error('ming_image does not support LoRAs');
+        const inputs = (req.inputAssetIds ?? []).map(requireAsset);
+        if (inputs.length > MING_MAX_IMAGES) throw new Error(`ming_image takes at most ${MING_MAX_IMAGES} input images`);
+        const size = IMAGE_SIZES[req.aspect];
+        // The model stretches every reference to the first one's size: pad them all to the output size so nobody is distorted.
+        const images: string[] = [];
+        for (const a of inputs) images.push(await ctx.comfy.uploadImage(await fitImageToFrame(assetDiskPath(a), size.width, size.height, 'pad'), `ming_${a.id}_${size.width}x${size.height}.png`));
+        for (let i = 0; i < count; i++) {
+          const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
+          const workflow = buildMingImage({ images, prompt: req.prompt, width: size.width, height: size.height, seed });
+          const promptId = await ctx.comfy.queuePrompt(workflow);
+          await ctx.comfy.waitFor(promptId, workflow, (frac) => ctx.setProgress((i + frac) / count, `Rendering ${i + 1}/${count}`));
+          for (const file of await ctx.comfy.getOutputs(promptId)) {
+            const asset = await saveComfyOutput(ctx.comfy, file, {
+              origin: 'generated',
+              prompt: req.prompt,
+              engine: 'ming_image',
+              params: { ...req, seed },
+              jobId: job.id,
+              projectId: req.projectId,
+              shotId: req.shotId,
+            });
+            ctx.addOutput(asset.id);
+          }
+          if (ctx.isCanceled()) return;
+        }
+        break;
+      }
       case 'qwen_angle': {
         if (!req.angle) throw new Error('qwen_angle requires an angle');
         const images = await uploadInputs(ctx, req.inputAssetIds?.slice(0, 1));
@@ -170,10 +232,11 @@ export function registerGenerateRunner() {
         if (images.length < 1) throw new Error('wan_i2v needs a start image (and optionally an end image)');
         const model = await pickVideoModel(ctx.comfy, { loras, textOnly: false, prefer: req.videoModel });
         if (!model) throw new Error('No video model is installed on this pod');
+        const audioFile = await soundtrackForClip(ctx, req, model);
         const videoCount = Math.max(1, Math.min(2, count));
         for (let i = 0; i < videoCount; i++) {
           const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
-          const clip = await renderClip(ctx.comfy, model, clipRequest(req, prompt, seed, loras, images[0], images[1]), (frac) =>
+          const clip = await renderClip(ctx.comfy, model, clipRequest(req, prompt, seed, loras, images[0], images[1], audioFile), (frac) =>
             ctx.setProgress((i + frac) / videoCount, `Animating ${i + 1}/${videoCount}`),
           );
           await saveClip(ctx, job, req, clip, prompt, 'wan_i2v', seed);
@@ -292,8 +355,12 @@ export function registerGenerateRunner() {
         if (!control && !sheetAsset) throw Object.assign(new Error('ltx_ic needs a control video (controlVideoAssetId) or a reference sheet (referenceSheetAssetId)'), { status: 400 });
         const ref = req.referenceAssetIds?.[0] ? requireAsset(req.referenceAssetIds[0]) : undefined;
         const quality = req.quality ?? 'fast';
+        const layout = req.controlMode === 'layout';
+        if (layout && (!control || !ref)) throw Object.assign(new Error('controlMode "layout" needs the 3D animation (controlVideoAssetId) and a finished-looking first frame (referenceAssetIds)'), { status: 400 });
+        if (layout && !(await computeFileAvailability(ctx.comfy)).ltx_layout) throw Object.assign(new Error('Playblast-to-film is not installed on this pod: set DOWNLOAD_LTX_LAYOUT_MODELS=true (gated, accept its terms on Hugging Face first)'), { status: 400 });
         const plan = await prepareLtxIcRender({
           comfy: ctx.comfy,
+          layout,
           aspect: req.aspect,
           quality,
           durationSec: req.durationSec ?? 5,
@@ -303,6 +370,9 @@ export function registerGenerateRunner() {
           keyframes: req.keyframes?.length ? req.keyframes.map((kf) => ({ asset: requireAsset(kf.assetId), timeSec: kf.timeSec, strength: kf.strength })) : undefined,
         });
         const { width, height, length, twoStage, controlVideo: controlName, refImage: refName, referenceSheetVideo: sheetName, keyframes } = plan;
+        // Optional fixed soundtrack (audioAssetId), as for wan_i2v on LTX-2.5: the Ingredients graph then
+        // animates to it instead of inventing sound.
+        const icAudioFile = await soundtrackForClip(ctx, req, 'ltx_2_5', length / LTX_FPS);
         const videoCount = Math.max(1, Math.min(2, count));
         for (let i = 0; i < videoCount; i++) {
           const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
@@ -323,8 +393,10 @@ export function registerGenerateRunner() {
             loras: loras.filter((l) => l.family === 'ltx2'),
             twoStage,
             controlStrength: req.controlStrength,
+            layout,
             keyframes,
             referenceSheetVideo: sheetName,
+            audioFile: icAudioFile,
           });
           const promptId = await ctx.comfy.queuePrompt(workflow);
           await ctx.comfy.waitFor(promptId, workflow, (frac) => ctx.setProgress((i + frac) / videoCount, `Rendering ${i + 1}/${videoCount}`));
@@ -439,7 +511,9 @@ export function registerGenerateRunner() {
         // Each segment consumes 81 frames of the recording (~4 min on a 4090). Wan works at 16 fps, so a
         // 30 fps phone clip is resampled to 16 fps first: same motion and audio, about half the render time.
         const fps = WAN_FPS;
-        const frames = Math.round((drive.durationSec ?? 5) * fps);
+        // ComfyUI loads the whole recording into memory, so a long one is trimmed to its first 30 s.
+        const driveSec = drive.durationSec ?? 5;
+        const frames = Math.round(Math.min(driveSec, PERFORM_MAX_SEC) * fps);
         // Segment 1 renders 81 frames; each continuation adds 80 (its first frame overlaps the previous one).
         const segments = Math.max(1, Math.min(8, 1 + Math.ceil(Math.max(0, frames - 81) / 80)));
         // Fit (don't crop) the character into the output frame: a center-crop of a full-body portrait to
@@ -464,8 +538,8 @@ export function registerGenerateRunner() {
           }
         }
         const videoName =
-          (drive.fps ?? 30) > WAN_FPS + 0.5
-            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS), `${drive.id}_16fps.mp4`)
+          (drive.fps ?? 30) > WAN_FPS + 0.5 || driveSec > PERFORM_MAX_SEC
+            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS, PERFORM_MAX_SEC), `${drive.id}_16fps.mp4`)
             : (await uploadInputs(ctx, [drive.id]))[0]!;
         const seed = req.seed ?? resolveSeed();
         const workflow = buildWanAnimate2({

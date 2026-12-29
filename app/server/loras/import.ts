@@ -89,8 +89,9 @@ function uniqueLoraFilename(loraDir: string, desiredName: string): string {
   return candidate;
 }
 
-export function loraFamilyFromBaseModel(baseModel: string | undefined, fallback: LoraFamily): LoraFamily {
-  if (!baseModel) return fallback;
+/** The studio's family for a Civitai base model name, or undefined when it isn't one the studio renders with. */
+function detectFamily(baseModel: string | undefined): LoraFamily | undefined {
+  if (!baseModel) return undefined;
   const lower = baseModel.toLowerCase();
   // Civitai base model names: "MiniMax H3", "Wan Video 2.2 I2V-A14B", "LTXV2", "ZImageTurbo", "Qwen Image Edit"…
   if (lower.includes('minimax') || /\bh3\b/.test(lower)) return 'minimax_h3';
@@ -99,7 +100,19 @@ export function loraFamilyFromBaseModel(baseModel: string | undefined, fallback:
   if (lower.includes('wan')) return 'wan22';
   if (lower.includes('z-image') || lower.includes('zimage') || lower.includes('z image')) return 'zimage';
   if (lower.includes('qwen')) return 'qwen_edit';
-  return fallback;
+  return undefined;
+}
+
+export function loraFamilyFromBaseModel(baseModel: string | undefined, fallback: LoraFamily): LoraFamily {
+  return detectFamily(baseModel) ?? fallback;
+}
+
+/** The family to save a Civitai LoRA under: detected, else the one the user picked, else an error. Saving, say, an
+ *  SDXL LoRA as Z-Image would leave one that never loads. */
+export function civitaiFamily(baseModel: string | undefined, requested: LoraFamily | undefined): LoraFamily {
+  const family = detectFamily(baseModel) ?? requested;
+  if (family) return family;
+  throw new Error(`This LoRA is made for ${baseModel ?? 'an unnamed base model'}, which the studio doesn't render with. If you know it is compatible, import it again and choose the model family.`);
 }
 
 // ───────────────────────────── streaming download ─────────────────────────────
@@ -145,11 +158,13 @@ interface CivitaiFile {
 }
 interface CivitaiModelVersion {
   id: number;
+  model?: { name?: string };
   baseModel?: string;
   trainedWords?: string[];
   files: CivitaiFile[];
 }
 interface CivitaiModel {
+  name?: string;
   modelVersions: CivitaiModelVersion[];
 }
 
@@ -171,7 +186,7 @@ async function fetchCivitaiVersion(parsed: ParsedImportUrl): Promise<CivitaiMode
     const model = (await res.json()) as CivitaiModel;
     const version = model.modelVersions?.[0];
     if (!version) throw new Error('Civitai model has no versions');
-    return version;
+    return { ...version, model: { name: model.name } };
   }
   throw new Error('Could not determine a Civitai model or model-version id from the URL');
 }
@@ -188,13 +203,13 @@ function pickCivitaiFile(version: CivitaiModelVersion): CivitaiFile {
 async function downloadCivitai(
   url: string,
   loraDir: string,
-  fallbackFamily: LoraFamily,
+  requestedFamily: LoraFamily | undefined,
   onProgress: (frac: number, stage?: string) => void,
-): Promise<{ safeName: string; bytesWritten: number; family: LoraFamily; triggerWord?: string }> {
+): Promise<{ safeName: string; bytesWritten: number; family: LoraFamily; triggerWord?: string; name?: string }> {
   const parsed = parseImportUrl(url);
   const version = await fetchCivitaiVersion(parsed);
   const file = pickCivitaiFile(version);
-  const family = loraFamilyFromBaseModel(version.baseModel, fallbackFamily);
+  const family = civitaiFamily(version.baseModel, requestedFamily);
   const triggerWord = version.trainedWords?.[0];
 
   let downloadUrl = file.downloadUrl;
@@ -214,7 +229,7 @@ async function downloadCivitai(
     onProgress(total ? written / total : 0, `Downloading ${file.name}`);
   });
 
-  return { safeName, bytesWritten, family, triggerWord };
+  return { safeName, bytesWritten, family, triggerWord, name: version.model?.name };
 }
 
 // ───────────────────────────── hugging face ─────────────────────────────
@@ -293,6 +308,8 @@ registerRunner('lora_download', async (job, ctx) => {
       ? (params.family as LoraFamily)
       : undefined;
 
+  const triggerWord = typeof params.triggerWord === 'string' && params.triggerWord.trim() ? params.triggerWord.trim() : undefined;
+
   if (!loraId) throw new Error('lora_download job is missing params.loraId');
   if (!url) throw new Error('lora_download job is missing params.url');
 
@@ -303,10 +320,10 @@ registerRunner('lora_download', async (job, ctx) => {
 
   try {
     const source = detectSourceFromUrl(url);
-    let result: { safeName: string; bytesWritten: number; family?: LoraFamily; triggerWord?: string };
+    let result: { safeName: string; bytesWritten: number; family?: LoraFamily; triggerWord?: string; name?: string };
 
     if (source === 'civitai') {
-      result = await downloadCivitai(url, loraDir, family ?? 'zimage', (frac, stage) => ctx.setProgress(frac, stage));
+      result = await downloadCivitai(url, loraDir, family, (frac, stage) => ctx.setProgress(frac, stage));
     } else if (source === 'huggingface') {
       const hf = await downloadHuggingFace(url, loraDir, (frac, stage) => ctx.setProgress(frac, stage));
       result = { ...hf, family: family ?? 'zimage' };
@@ -321,7 +338,9 @@ registerRunner('lora_download', async (job, ctx) => {
       sizeBytes: result.bytesWritten,
     };
     if (result.family) patch.family = result.family;
-    if (result.triggerWord) patch.triggerWord = result.triggerWord;
+    // No name given: Civitai's title, else the file's name, so LoRAs can be told apart.
+    if (!params.name) patch.name = result.name ?? result.safeName.replace(/\.safetensors$/i, '');
+    if (triggerWord ?? result.triggerWord) patch.triggerWord = triggerWord ?? result.triggerWord;
 
     loras.update(loraId, patch);
     const updated = loras.get(loraId);

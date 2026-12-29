@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ENGINE_FILES, H3_FILES, LTX_FILES, LTX_INGREDIENTS_FILES, MODEL_FILES, buildLtxIc, buildWanVace, h3FramesForDuration, ltxFramesForDuration, ltxKeyframeFrameIdx } from '../comfy/workflows';
 import type { ComfyClient } from '../comfy/client';
-import { buildClipWorkflow, gridSize, pickVideoModel } from './video_backend';
-import { clampDuration, durationsFor, nearestDuration } from '../../shared/presets';
+import { buildClipWorkflow, gridSize, ltxClipSeconds, pickVideoModel } from './video_backend';
+import { ASPECTS, aspectParts, clampDuration, durationsFor, nearestDuration } from '../../shared/presets';
 import { resolveVideoModel, type FileAvailability } from '../system';
 import type { ModelGroupStatus } from '../../shared/types';
 
@@ -95,10 +95,24 @@ describe('H3 geometry', () => {
     expect(gridSize('fast', '16:9', 32)).toEqual({ width: 832, height: 480 });
     expect(gridSize('hd', '16:9', 32)).toEqual({ width: 1280, height: 736 });
     for (const q of ['fast', 'hd'] as const)
-      for (const a of ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const) {
+      for (const a of ASPECTS) {
         const { width, height } = gridSize(q, a, 32);
         expect(width % 32).toBe(0);
         expect(height % 32).toBe(0);
+      }
+  });
+
+  // H3 snaps to 32 px and LTX to 64 px (128 px for an HD control render), so a preset that only fits Wan's
+  // 16 px grid gets stretched off its ratio and the export crops it back. The legacy sizes below were tuned
+  // and validated on GPU before this check; every other preset must land within 5% on every grid it meets.
+  const LEGACY_DRIFT = new Set(['fast 16:9 64', 'fast 9:16 64', 'fast 21:9 64', 'hd 16:9 128', 'hd 9:16 128', 'hd 21:9 128', 'hd 4:3 128', 'hd 3:4 128']);
+  it.each(ASPECTS)('%s stays within 5%% of its ratio on every model grid', (a) => {
+    const [rw, rh] = aspectParts(a);
+    for (const [q, grids] of [['fast', [32, 64]], ['hd', [32, 64, 128]]] as const)
+      for (const g of grids) {
+        if (LEGACY_DRIFT.has(`${q} ${a} ${g}`)) continue;
+        const { width, height } = gridSize(q, a, g);
+        expect(Math.abs(width / height / (rw / rh) - 1), `${q} ${a} @${g}px = ${width}x${height}`).toBeLessThan(0.05);
       }
   });
 });
@@ -123,8 +137,8 @@ describe('LTX-2.5 geometry', () => {
 });
 
 describe('clip lengths per video model', () => {
-  it('offers 2–7 s for Wan, 4–15 s for MiniMax H3 and 4–10 s for LTX-2.5', () => {
-    expect(durationsFor('ltx_2_5')).toEqual([4, 5, 6, 8, 10]);
+  it('offers 2–7 s for Wan, 4–15 s for MiniMax H3 and 4–20 s for LTX-2.5', () => {
+    expect(durationsFor('ltx_2_5')).toEqual([4, 5, 6, 8, 10, 15, 20]);
     expect(durationsFor('wan')).toEqual([2, 3, 4, 5, 6, 7]);
     expect(durationsFor(null)).toEqual(durationsFor('wan'));
     expect(durationsFor('minimax_h3')[0]).toBe(4);
@@ -148,9 +162,19 @@ describe('clip lengths per video model', () => {
     expect(nearestDuration(15, 'minimax_h3', { quality: 'hd' })).toBe(10);
   });
 
-  it('offers LTX-2.5 HD up to 10 s on a 24 GB card (measured on a 4090)', () => {
+  it('limits LTX-2.5 HD to 10 s below 30 GB, and guided clips to 10 s everywhere', () => {
     expect(durationsFor('ltx_2_5', { quality: 'hd', vramTotalMB: 24_564 }).at(-1)).toBe(10);
-    expect(durationsFor('ltx_2_5', { quality: 'fast' }).at(-1)).toBe(10);
+    expect(durationsFor('ltx_2_5', { quality: 'hd', vramTotalMB: 32_607 }).at(-1)).toBe(20);
+    expect(durationsFor('ltx_2_5', { quality: 'fast', vramTotalMB: 24_564 }).at(-1)).toBe(20);
+    expect(durationsFor('ltx_2_5', { quality: 'fast', vramTotalMB: 32_607, guided: true }).at(-1)).toBe(10);
+    expect(durationsFor('minimax_h3', { guided: true }).at(-1)).toBe(15);
+  });
+
+  it('cuts an LTX-2.5 soundtrack to the clip the GPU can render', async () => {
+    const gpu = (vramTotalMB: number) => ({ systemStats: async () => ({ vramTotalMB }) }) as unknown as ComfyClient;
+    expect(await ltxClipSeconds(gpu(24_564), 20, 'hd')).toBeCloseTo(10, 0);
+    expect(await ltxClipSeconds(gpu(32_607), 20, 'hd')).toBeCloseTo(20, 0);
+    expect(await ltxClipSeconds(gpu(24_564), 20, 'fast')).toBeCloseTo(20, 0);
   });
 
   it('clamps and snaps stored durations from the other model', () => {
@@ -183,6 +207,7 @@ describe('resolveVideoModel', () => {
   const none: FileAvailability = {
     zimage: false,
     qwen_edit: false,
+    ming_image: false,
     qwen_angle: false,
     wan_i2v: false,
     wan_t2v: false,
@@ -192,8 +217,9 @@ describe('resolveVideoModel', () => {
     h3_ref: false,
     ltx_ic: false,
     upscale_4k: false,
+    sound: false,
     minimax_h3: false,
-    ltx_2_5: false,
+    ltx_layout: false, ltx_2_5: false,
   };
   const group = (id: ModelGroupStatus['id'], enabled: boolean): ModelGroupStatus => ({ id, label: id, ready: false, enabled, downloadedBytes: 0, totalBytes: 1 });
 
@@ -401,6 +427,29 @@ describe('buildLtxIc keyframes and end frame', () => {
     expect(nodes.filter((n) => n.class_type === 'LTXVCropGuides')).toHaveLength(2); // stage 1 (control) + stage 2 (keyframe)
     const stage2Guide = nodes.filter((n) => n.class_type === 'LTXVAddGuide').at(-1)!;
     expect(stage2Guide.inputs.strength).toBe(1); // reapplied at full strength in stage 2
+  });
+});
+
+describe('buildLtxIc layout (3D animation to finished clip)', () => {
+  const base = { prompt: 'a man falls', width: 1920, height: 1088, length: 73, seed: 1, controlVideo: 'anim.mp4', refImage: 'first.png', layout: true };
+
+  it('swaps in the Layout-To-Render LoRA and never extracts edges, even when canny is asked for', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, preprocess: 'canny' }));
+    expect(nodes.filter((n) => n.class_type === 'LoraLoaderModelOnly').map((n) => n.inputs.lora_name)).toEqual([MODEL_FILES.ltx.icLoraLayout]);
+    expect(nodes.some((n) => n.class_type === 'Canny')).toBe(false);
+  });
+
+  it('gives stage 2 the animation and the first frame again, then crops the guide off', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, twoStage: true }));
+    expect(nodes.filter((n) => n.class_type === 'LTXVAddGuide' && n.inputs.iclora_parameters)).toHaveLength(2);
+    expect(nodes.filter((n) => n.class_type === 'LTXVImgToVideoInplace')).toHaveLength(1);
+    expect(nodes.filter((n) => n.class_type === 'LTXVCropGuides')).toHaveLength(2);
+  });
+
+  it('leaves the plain control graph alone: union-control LoRA, its guide only in stage 1', () => {
+    const nodes = Object.values(buildLtxIc({ ...base, layout: false, twoStage: true }));
+    expect(nodes.filter((n) => n.class_type === 'LoraLoaderModelOnly').map((n) => n.inputs.lora_name)).toEqual([MODEL_FILES.ltx.icLora]);
+    expect(nodes.filter((n) => n.class_type === 'LTXVAddGuide' && n.inputs.iclora_parameters)).toHaveLength(1);
   });
 });
 

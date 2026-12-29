@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { VERSION } from './config';
 import { MAX_WAIT_SEC } from './pipeline/wait';
 import { StoryboardSchema } from './storyboard';
+import { ASPECTS } from '../shared/presets';
 
 const id = (name: string, where: 'path' | 'query' = 'path') => ({ name, in: where, required: where === 'path', schema: { type: 'string' } });
 const json = (schema: object) => ({ 'application/json': { schema } });
@@ -51,7 +52,7 @@ export function openApiDocument() {
             content: json({
               type: 'object',
               required: ['name'],
-              properties: { name: { type: 'string' }, logline: { type: 'string' }, aspect: { enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] }, mode: { enum: ['previs', 'script'], description: "'previs': the guided scene flow (a Blender previs drives camera/timing). 'script' (default): plan shots directly" } },
+              properties: { name: { type: 'string' }, logline: { type: 'string' }, aspect: { enum: ASPECTS }, mode: { enum: ['previs', 'script'], description: "'previs': the guided scene flow (a Blender previs drives camera/timing). 'script' (default): plan shots directly" } },
             }),
           },
           responses: ok('Project', { type: 'object' }),
@@ -60,9 +61,9 @@ export function openApiDocument() {
       '/api/projects/{id}': {
         get: { summary: 'Scenes and shots with their status, frames and clips', parameters: [id('id')], responses: { ...ok('ProjectDetail', { type: 'object' }), ...errors } },
         patch: {
-          summary: 'Change a project (export grade/upscale, mode)',
+          summary: 'Change a project (look, export grade/upscale, mode)',
           parameters: [id('id')],
-          requestBody: { content: json({ type: 'object', properties: { mode: { enum: ['previs', 'script'] }, grade: { enum: ['none', 'film'] }, upscale: { enum: ['none', '4k'] } } }) },
+          requestBody: { content: json({ type: 'object', properties: { styleId: { type: ['string', 'null'], description: 'A style from POST /api/styles { name, prompt }, added to every picture and clip prompt' }, mode: { enum: ['previs', 'script'] }, grade: { enum: ['none', 'film'] }, upscale: { enum: ['none', '4k'] } } }) },
           responses: { ...ok('Project', { type: 'object' }), ...errors },
         },
       },
@@ -87,6 +88,18 @@ export function openApiDocument() {
           parameters: [id('id')],
           requestBody: { content: json({ type: 'object', properties: { what: { enum: ['keyframes', 'videos', 'all'] }, sceneId: { type: 'string', description: "Only this scene's shots" }, onlyMissing: { type: 'boolean' } } }) },
           responses: { ...jobCreated(true), ...errors },
+        },
+      },
+      '/api/projects/{id}/storyboard-sheet': {
+        post: {
+          summary: 'Make a storyboard sheet: one captioned page of the cast, locations and shot frames',
+          description: 'Uses pictures already rendered, so it takes about a second. At most 24 shots; pass a sceneId for longer films. The page is an image asset.',
+          parameters: [id('id')],
+          requestBody: { content: json({ type: 'object', properties: { sceneId: { type: 'string', description: "Only this scene's shots" } } }) },
+          responses: {
+            ...ok('The sheet', { type: 'object', properties: { asset: { type: 'object' }, shots: { type: 'integer' }, missingFrames: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the shots with no frame yet' } } }, '201'),
+            ...errors,
+          },
         },
       },
       '/api/scenes/{id}': {
@@ -167,6 +180,50 @@ export function openApiDocument() {
         },
       },
       '/api/projects/{id}/export': { post: { summary: 'Join every clip into one film', parameters: [id('id')], responses: { ...jobCreated(), ...errors } } },
+      '/api/sounds': {
+        post: {
+          summary: 'Make a sound effect, ambience or music from a description; the job outputs are audio assets',
+          requestBody: { required: true, content: json({ type: 'object', required: ['prompt', 'durationSec'], properties: { prompt: { type: 'string' }, durationSec: { type: 'number', minimum: 1, maximum: 380 }, count: { type: 'integer', minimum: 1, maximum: 4, default: 1 }, seed: { type: 'integer' }, projectId: { type: 'string' } } }) },
+          responses: { ...jobCreated(), '409': { description: 'The sound models are not installed' }, ...errors },
+        },
+      },
+      '/api/soundtracks': {
+        post: {
+          summary: "Lay sounds onto a finished video at exact times; the job output is the new video. Give videoAssetId, or projectId for a project's exported film",
+          requestBody: {
+            required: true,
+            content: json({
+              type: 'object',
+              required: ['cues'],
+              properties: {
+                videoAssetId: { type: 'string' },
+                projectId: { type: 'string' },
+                cues: {
+                  type: 'array',
+                  minItems: 1,
+                  maxItems: 100,
+                  items: {
+                    type: 'object',
+                    required: ['assetId'],
+                    properties: {
+                      assetId: { type: 'string' },
+                      startSec: { type: 'number' },
+                      hitSec: { type: 'number', description: "Instead of startSec: where the sound's loudest moment lands" },
+                      durationSec: { type: 'number' },
+                      gainDb: { type: 'number', default: 0 },
+                      fadeInSec: { type: 'number', default: 0 },
+                      fadeOutSec: { type: 'number', default: 0.05 },
+                    },
+                  },
+                },
+                keepOriginalSound: { type: 'boolean', default: true },
+                originalGainDb: { type: 'number', default: 0 },
+              },
+            }),
+          },
+          responses: { ...jobCreated(), ...errors },
+        },
+      },
       '/api/jobs': {
         get: {
           summary: 'Jobs by id, optionally waiting until they all finish',
@@ -188,6 +245,21 @@ export function openApiDocument() {
             },
             ...errors,
           },
+        },
+      },
+      '/api/uploads/link': {
+        post: {
+          summary: 'A link that takes file uploads without credentials for 15 minutes',
+          description: 'curl -T face.png "<url>face.png" (the url ends in a slash; add the file name, and ?use=soundtrack to keep audio whole). Answers with the new asset.',
+          responses: { ...ok('Link', { type: 'object', properties: { url: { type: 'string' }, path: { type: 'string' }, expiresAt: { type: 'string' } } }), ...errors },
+        },
+      },
+      '/api/assets/{id}/crop': {
+        post: {
+          summary: 'Cut a region out of an image into a new, enlarged image asset',
+          parameters: [id('id')],
+          requestBody: { required: true, content: json({ type: 'object', required: ['x', 'y', 'w', 'h'], properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number', description: 'Fractions of the image, 0 to 1' }, longSide: { type: 'integer', minimum: 64, maximum: 4096, default: 1024 } } }) },
+          responses: { ...ok('Asset', { type: 'object' }, '201'), ...errors },
         },
       },
       '/api/assets/{id}/link': {

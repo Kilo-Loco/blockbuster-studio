@@ -1,12 +1,14 @@
 // Source of truth for the data model and the REST/SSE contract shared by server and web.
 // Keep this file free of runtime imports so both sides can use it.
 
+import type { ASPECTS } from './presets';
+
 export type ID = string; // nanoid
 export type ISODate = string;
 
 // ───────────────────────────── Models / engines ─────────────────────────────
 
-export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale';
+export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'ltx_layout' | 'upscale' | 'sound' | 'ming';
 
 export interface ModelGroupStatus {
   id: ModelGroupId;
@@ -39,6 +41,7 @@ export interface GatedRefusal {
 export type EngineId =
   | 'zimage' //            text → image  (Z-Image Turbo)
   | 'qwen_edit' //         image(s) + instruction → image  (Qwen-Image-Edit 2511)
+  | 'ming_image' //        text, or 1..8 reference images + instruction → image  (Ming-Image 0.2 Design); opt-in
   | 'qwen_angle' //        image → same scene from another camera angle (multi-angle LoRA)
   | 'wan_i2v' //           image → video  (Wan 2.2 I2V A14B)
   | 'wan_t2v' //           text → video  (Wan 2.2 T2V if installed, else zimage → wan_i2v)
@@ -47,7 +50,8 @@ export type EngineId =
   | 'wan_vace' //          a control video (e.g. a Blender previs) + 1..N reference images (sheets) → that motion, keeping every sheet's identity (Wan 2.2 VACE-Fun)
   | 'h3_ref' //            reference images (character / vehicle / location sheets) + optional reference videos + prompt → clip with sound (MiniMax H3 Ref2VA)
   | 'ltx_ic' //            a control video (e.g. a Blender previs) + an optional reference image → that motion, rendered with sound (LTX-2.5 IC-LoRA union control)
-  | 'upscale_4k'; //       export-time 4K upscale of the finished film (SeedVR2); slow, opt-in
+  | 'upscale_4k' //        export-time 4K upscale of the finished film (SeedVR2); slow, opt-in
+  | 'sound'; //            text → sound effect, ambience or music (Stable Audio 3); opt-in
 
 export type EngineState = 'ready' | 'downloading' | 'off';
 
@@ -105,7 +109,9 @@ export type JobType =
   | 'lora_train'
   | 'lora_download'
   | 'character_voice' // design a character's voice from a description, or set it from an uploaded clip
-  | 'dialogue_line'; //  render a shot's line in its speaker's voice
+  | 'dialogue_line' //   render a shot's line in its speaker's voice
+  | 'sound_effect' //    text → sound effect, ambience or music
+  | 'soundtrack'; //     lay timed sounds onto a finished video as one track
 
 export interface Job {
   id: ID;
@@ -130,7 +136,7 @@ export interface Job {
   actor?: 'human' | 'agent';
 }
 
-export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:3' | '3:4' | '21:9';
+export type AspectRatio = (typeof ASPECTS)[number];
 export type VideoQuality = 'fast' | 'hd';
 
 /** Studio composer request. The server resolves presets into concrete sizes. */
@@ -143,9 +149,12 @@ export interface GenerateRequest {
   count: number;
   seed?: number; // omitted → random per item
   loras?: LoraRef[];
-  /** Reference/input images (asset IDs). qwen_edit: 1..3, qwen_angle: exactly 1, wan_i2v: the start
+  /** Reference/input images (asset IDs). qwen_edit: 1..3, ming_image: 0..8, qwen_angle: exactly 1, wan_i2v: the start
    *  image plus an optional end image (first/last-frame mode). wan_animate: [characterImageAssetId, drivingVideoAssetId]. */
   inputAssetIds?: ID[];
+  /** wan_i2v on LTX-2.5 and ltx_ic: an audio asset (≤ 30 s, e.g. a song slice) used as the clip's fixed soundtrack. The
+   *  picture is generated to it (LTX audio-to-video, as the dialogue-line path does); padded or trimmed to the clip. */
+  audioAssetId?: ID;
   /** wan_control / wan_vace / ltx_ic: the control video's asset id. wan_control: inputAssetIds[0] is the optional
    *  reference image. wan_vace: referenceAssetIds are 1..4 sheets composited into one reference image. ltx_ic:
    *  referenceAssetIds[0] is the optional single reference image. Optional for ltx_ic when referenceSheetAssetId
@@ -154,6 +163,10 @@ export interface GenerateRequest {
   /** wan_control / wan_vace / ltx_ic: 'canny' (default) extracts edges from the control video first, right for RGB
    *  footage and gray blockouts; 'none' feeds it as is (depth or edge renders). */
   controlPreprocess?: 'none' | 'canny';
+  /** ltx_ic: 'layout' treats the control video as a 3D animation to finish (Lightricks' Layout-To-Render IC-LoRA):
+   *  its camera, placement, motion and length are kept, referenceAssetIds[0] (required) is the finished first
+   *  frame that sets the look, and controlPreprocess is ignored. Default 'control' (union control). */
+  controlMode?: 'control' | 'layout';
   /** ltx_ic: the union-control IC-LoRA loader strength (0-1.5, default 1.0). Lightricks: 1.0 full adherence,
    *  0.5-0.8 softer, more texture and freedom. Only applies with controlVideoAssetId. */
   controlStrength?: number;
@@ -402,6 +415,18 @@ export interface LoraImportRequest {
   family?: LoraFamily; // auto-detected from Civitai baseModel when possible
   kind?: LoraKind;
   name?: string;
+  /** Overrides the trigger word Civitai lists; the only source of one for other URLs. */
+  triggerWord?: string;
+}
+
+/** What one of a shot's own LoRAs will do when the shot renders (GET /api/shots/:id/preview). */
+export interface ShotLoraUse {
+  loraId: ID;
+  name: string;
+  strength: number;
+  /** What the LoRA will act on; null: it will be left out, and `note` says why. */
+  usedFor: 'frame' | 'clip' | null;
+  note?: string;
 }
 
 // ───────────────────────────── Projects / storyboard ─────────────────────────────

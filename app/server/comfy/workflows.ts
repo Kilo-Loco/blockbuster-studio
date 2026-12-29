@@ -1,7 +1,8 @@
 // ComfyUI API-format workflow builders.
 //
 // Every graph here mirrors a Comfy-Org official template (workflow_templates repo, Sept 2026):
-//   image_z_image_turbo.json, image_qwen_image_edit_2511.json, video_wan2_2_14B_i2v.json, video_wan2_2_14B_t2v.json,
+//   image_z_image_turbo.json, image_qwen_image_edit_2511.json, image_ming_image_01_design_t2i.json and
+//   image_ming_image_01_design_image_edit.json (both load the 0.2 weights despite the name), video_wan2_2_14B_i2v.json, video_wan2_2_14B_t2v.json,
 //   video_minimax_h3_i2v.json, video_ltx2_5_i2v.json, video_ltx2_5_t2v.json, video_ltx2_5_flf2v.json
 // and is validated against a real ComfyUI instance by `npm run validate:workflows`.
 
@@ -21,6 +22,11 @@ export const MODEL_FILES = {
     vae: 'qwen_image_vae.safetensors',
     lightning: 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors',
     angles: 'qwen-image-edit-2511-multiple-angles-lora.safetensors',
+  },
+  ming: {
+    unet: 'ming_image_0.2_design_int8_convrot.safetensors',
+    clip: 'ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors',
+    vae: 'ming_image_vae_bf16.safetensors',
   },
   wan: {
     clip: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
@@ -63,10 +69,15 @@ export const MODEL_FILES = {
     upscaler: 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors',
     icLora: 'ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors',
     icLoraIngredients: 'ltx-2.5-22b-ic-lora-ingredients-0.9.safetensors',
+    icLoraLayout: 'ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors',
   },
   seedvr2: {
     dit: 'seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors',
     vae: 'ema_vae_fp16.safetensors',
+  },
+  stableAudio: {
+    checkpoint: 'stable_audio_3_medium.safetensors',
+    clip: 't5gemma_b_b_ul2.safetensors',
   },
 } as const;
 
@@ -201,6 +212,51 @@ export function buildQwenEdit(p: QwenEditParams): ApiWorkflow {
   });
   const dec = g.add('VAEDecode', { samples: g.out(ks), vae: g.out(vae) });
   g.add('SaveImage', { images: g.out(dec), filename_prefix: p.filenamePrefix ?? 'studio/qwen_edit' }, 'output');
+  return g.nodes;
+}
+
+// ───────────────────────────── Ming-Image 0.2 Design (text, or reference images + text → image) ─────────────────────────────
+
+export const MING_MAX_IMAGES = 8;
+
+export interface MingImageParams {
+  /** ComfyUI input filenames (already uploaded), 0..8. The node stretches every image to the first one's size and
+   *  the output should match it, so callers fit them all to width×height first. */
+  images?: string[];
+  /** Plain sentences, or the layered JSON caption the model was trained on (pipeline/ming_prompt.ts). */
+  prompt: string;
+  width: number;
+  height: number;
+  seed: number;
+  filenamePrefix?: string;
+}
+
+/** 12 steps, no CFG and no negative prompt, as in the templates; editing uses their LCM sampler. */
+export function buildMingImage(p: MingImageParams): ApiWorkflow {
+  const images = p.images ?? [];
+  if (images.length > MING_MAX_IMAGES) throw new Error(`Ming Image takes at most ${MING_MAX_IMAGES} images`);
+  const g = new Graph();
+  const unet = g.add('UNETLoader', { unet_name: MODEL_FILES.ming.unet, weight_dtype: 'default' });
+  const clip = g.add('CLIPLoader', { clip_name: MODEL_FILES.ming.clip, type: 'qwen_image', device: 'default' });
+  const vae = g.add('VAELoader', { vae_name: MODEL_FILES.ming.vae });
+  const model = g.add('ModelSamplingFlux', { model: g.out(unet), max_shift: 1.15, base_shift: 0.5, width: p.width, height: p.height });
+  let positive: string;
+  if (images.length) {
+    const refs = Object.fromEntries(images.map((image, i) => [`images.image_${i + 1}`, g.out(g.add('LoadImage', { image }))]));
+    positive = g.add('TextEncodeMingImageEdit', { clip: g.out(clip), vae: g.out(vae), prompt: p.prompt, ...refs });
+  } else {
+    positive = g.add('CLIPTextEncode', { text: p.prompt, clip: g.out(clip) });
+  }
+  const sampler = images.length ? g.add('SamplerLCM', { s_noise: 1.02, s_noise_end: 1, noise_clip_std: 0 }) : g.add('KSamplerSelect', { sampler_name: 'euler' });
+  const sampled = g.add('SamplerCustomAdvanced', {
+    noise: g.out(g.add('RandomNoise', { noise_seed: clampSeed(p.seed) })),
+    guider: g.out(g.add('BasicGuider', { model: g.out(model), conditioning: g.out(positive) })),
+    sampler: g.out(sampler),
+    sigmas: g.out(g.add('BasicScheduler', { model: g.out(model), scheduler: 'simple', steps: 12, denoise: 1 })),
+    latent_image: g.out(g.add('EmptyLatentImage', { width: p.width, height: p.height, batch_size: 1 })),
+  });
+  const dec = g.add('VAEDecode', { samples: g.out(sampled), vae: g.out(vae) });
+  g.add('SaveImage', { images: g.out(dec), filename_prefix: p.filenamePrefix ?? 'studio/ming' }, 'output');
   return g.nodes;
 }
 
@@ -928,6 +984,13 @@ export interface LtxIcParams {
    *  media.ts buildReferenceSheetVideo). Combined with `controlVideo` this stacks both IC-LoRAs
    *  (experimental / untested combo per docs/research/2026-09-ltx-best-practices.md). */
   referenceSheetVideo?: string;
+  /** Lightricks/LTX-2.5-22b-IC-LoRA-Layout-To-Render instead of the union-control LoRA: `controlVideo` is a 3D
+   *  animation fed as it is (no edges), `refImage` the finished-looking first frame that sets the look. As in
+   *  Lightricks' two-stage workflow, stage 2 gets both references again. */
+  layout?: boolean;
+  /** A ComfyUI input WAV used as the clip's fixed soundtrack (same mechanism as buildLtx25's `audioFile`: encoded
+   *  once, held with a zero noise mask, so LTX animates the picture, e.g. a singer's mouth, to it). */
+  audioFile?: string;
 }
 
 export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
@@ -935,6 +998,7 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
   const f = MODEL_FILES.ltx;
   const unet = g.add('UNETLoader', { unet_name: f.unet, weight_dtype: 'default' });
   const usingSheet = Boolean(p.referenceSheetVideo);
+  const controlLora = p.layout ? f.icLoraLayout : f.icLora;
 
   // Load the IC-LoRA(s), each immediately followed by its own GetICLoRAParameters so it reads that specific
   // LoRA's own safetensors metadata (reference_downscale_factor) rather than whichever LoRA loaded last.
@@ -945,14 +1009,14 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
   let sheetIcParams: Link | undefined;
   if (usingSheet) {
     if (p.controlVideo) {
-      model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: f.icLora, strength_model: p.controlStrength ?? 1 }));
+      model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: controlLora, strength_model: p.controlStrength ?? 1 }));
       controlIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
     }
     model = g.out(g.add('LoraLoaderModelOnly', { model, lora_name: f.icLoraIngredients, strength_model: 1.3 }));
     sheetIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
     model = chainLoras(g, model, p.loras ?? []);
   } else {
-    model = chainLoras(g, model, [{ filename: f.icLora, strength: p.controlStrength ?? 1 }, ...(p.loras ?? [])]);
+    model = chainLoras(g, model, [{ filename: controlLora, strength: p.controlStrength ?? 1 }, ...(p.loras ?? [])]);
     controlIcParams = g.out(g.add('GetICLoRAParameters', { iclora_model: model }));
   }
 
@@ -973,7 +1037,14 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
   const genWidth = p.twoStage ? p.width / 2 : p.width;
   const genHeight = p.twoStage ? p.height / 2 : p.height;
   let latent: Link = g.out(g.add('EmptyLTXVLatentVideo', { width: genWidth, height: genHeight, length, batch_size: 1 }));
-  const audioLatent = g.out(g.add('LTXVEmptyLatentAudio', { audio_vae: g.out(audioVae), frames_number: length, frame_rate: LTX_FPS, batch_size: 1 }));
+  const audioLatent = p.audioFile
+    ? g.out(
+        g.add('SetLatentNoiseMask', {
+          samples: g.out(g.add('LTXVAudioVAEEncode', { audio: g.out(g.add('LoadAudio', { audio: p.audioFile })), audio_vae: g.out(audioVae) })),
+          mask: g.out(g.add('SolidMask', { value: 0, width: 512, height: 512 })),
+        }),
+      )
+    : g.out(g.add('LTXVEmptyLatentAudio', { audio_vae: g.out(audioVae), frames_number: length, frame_rate: LTX_FPS, batch_size: 1 }));
   const loadRaw = (image: string) => g.out(g.add('LoadImage', { image }));
 
   const refImageRaw = p.refImage ? loadRaw(p.refImage) : undefined;
@@ -984,10 +1055,12 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
     refReapply = refImageRaw;
   }
 
+  let layoutFrames: Link | undefined; // the 3D animation, given to stage 2 again in layout mode
   if (p.controlVideo) {
     const video = g.add('LoadVideo', { file: p.controlVideo });
     const frames = g.add('GetVideoComponents', { video: g.out(video) });
-    const control = (p.preprocess ?? 'canny') === 'canny' ? g.out(g.add('Canny', { image: g.out(frames, 0), low_threshold: 0.1, high_threshold: 0.6 })) : g.out(frames, 0);
+    const control = !p.layout && (p.preprocess ?? 'canny') === 'canny' ? g.out(g.add('Canny', { image: g.out(frames, 0), low_threshold: 0.1, high_threshold: 0.6 })) : g.out(frames, 0);
+    if (p.layout) layoutFrames = control;
     const guidedControl = g.add('LTXVAddGuide', { positive, negative, vae: g.out(vae), latent, image: control, frame_idx: 0, strength: 1, iclora_parameters: controlIcParams });
     [positive, negative, latent] = [g.out(guidedControl, 0), g.out(guidedControl, 1), g.out(guidedControl, 2)];
   }
@@ -1042,6 +1115,10 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
     if (refReapply) {
       stage2Latent = g.out(g.add('LTXVImgToVideoInplace', { vae: g.out(vae), image: refReapply, latent: stage2Latent, strength: 1, bypass: false }));
     }
+    if (layoutFrames) {
+      const guided = g.add('LTXVAddGuide', { positive: stage2Positive, negative: stage2Negative, vae: g.out(vae), latent: stage2Latent, image: layoutFrames, frame_idx: 0, strength: 1, iclora_parameters: controlIcParams });
+      [stage2Positive, stage2Negative, stage2Latent] = [g.out(guided, 0), g.out(guided, 1), g.out(guided, 2)];
+    }
     // Re-apply every other keyframe with a fresh LTXVAddGuide on the upscaled latent (strength 1), then crop
     // those guide frames back off before decoding — the control-video/sheet IC-LoRA guides are never
     // reapplied, since they were already cropped out above, matching the official graph.
@@ -1062,7 +1139,7 @@ export function buildLtxIc(p: LtxIcParams): ApiWorkflow {
       }),
     );
     const split2 = g.add('LTXVSeparateAVLatent', { av_latent: sampled2 });
-    if (stage2Keyframes.length) {
+    if (stage2Keyframes.length || layoutFrames) {
       const cropped2 = g.add('LTXVCropGuides', { positive: stage2Positive, negative: stage2Negative, latent: g.out(split2, 0) });
       frames2 = g.out(cropped2, 2);
     } else {
@@ -1159,6 +1236,37 @@ export function buildSeedVR2Upscale(p: SeedVR2UpscaleParams): ApiWorkflow {
   return g.nodes;
 }
 
+// ───────────────────── Stable Audio 3 (opt-in; text → sound effect, ambience or music) ─────────────────────
+// ComfyUI core nodes only; settings from Comfy-Org's own template (audio_stable_audio_3_medium): the model is
+// distilled, so 8 LCM steps at cfg 1. The length comes from the empty latent.
+
+/** Longest sound Stable Audio 3 Medium makes in one go (6 min 20 s). */
+export const STABLE_AUDIO_MAX_SEC = 380;
+
+export function buildStableAudio(p: { prompt: string; seconds: number; seed: number }): ApiWorkflow {
+  const g = new Graph();
+  const model = g.add('CheckpointLoaderSimple', { ckpt_name: MODEL_FILES.stableAudio.checkpoint });
+  const clip = g.add('CLIPLoader', { clip_name: MODEL_FILES.stableAudio.clip, type: 'stable_audio', device: 'default' });
+  const positive = g.add('CLIPTextEncode', { text: p.prompt, clip: g.out(clip) });
+  const negative = g.add('CLIPTextEncode', { text: '', clip: g.out(clip) });
+  const latent = g.add('EmptyLatentAudio', { seconds: p.seconds, batch_size: 1 });
+  const sampled = g.add('KSampler', {
+    model: g.out(model, 0),
+    positive: g.out(positive),
+    negative: g.out(negative),
+    latent_image: g.out(latent),
+    seed: clampSeed(p.seed),
+    steps: 8,
+    cfg: 1,
+    sampler_name: 'lcm',
+    scheduler: 'simple',
+    denoise: 1,
+  });
+  const audio = g.add('VAEDecodeAudio', { samples: g.out(sampled), vae: g.out(model, 2) });
+  g.add('SaveAudio', { audio: g.out(audio), filename_prefix: 'studio/sound' }, 'output');
+  return g.nodes;
+}
+
 /** Files the opt-in MiniMax H3 video backend needs. */
 export const H3_FILES = [MODEL_FILES.minimax.unet, MODEL_FILES.minimax.clip, MODEL_FILES.minimax.vae, MODEL_FILES.minimax.audioVae, MODEL_FILES.minimax.turbo];
 
@@ -1169,10 +1277,14 @@ export const LTX_FILES = [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILE
  *  (ltx_ic's own control-video mode needs MODEL_FILES.ltx.icLora instead; either or both may be installed). */
 export const LTX_INGREDIENTS_FILES = [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILES.ltx.vae, MODEL_FILES.ltx.audioVae, MODEL_FILES.ltx.icLoraIngredients];
 
+/** Files the opt-in playblast-to-film mode needs, alongside the base 'ltx' group's files. */
+export const LTX_LAYOUT_FILES = [...LTX_FILES, MODEL_FILES.ltx.icLoraLayout];
+
 /** Model files an engine needs (used to compute availability). */
 export const ENGINE_FILES = {
   zimage: [MODEL_FILES.zimage.unet, MODEL_FILES.zimage.clip, MODEL_FILES.zimage.vae],
   qwen_edit: [MODEL_FILES.qwenEdit.unet, MODEL_FILES.qwenEdit.clip, MODEL_FILES.qwenEdit.vae, MODEL_FILES.qwenEdit.lightning],
+  ming_image: [MODEL_FILES.ming.unet, MODEL_FILES.ming.clip, MODEL_FILES.ming.vae],
   qwen_angle: [MODEL_FILES.qwenEdit.unet, MODEL_FILES.qwenEdit.clip, MODEL_FILES.qwenEdit.vae, MODEL_FILES.qwenEdit.lightning, MODEL_FILES.qwenEdit.angles],
   wan_i2v: [MODEL_FILES.wan.clip, MODEL_FILES.wan.vae, MODEL_FILES.wan.i2vHigh, MODEL_FILES.wan.i2vLow, MODEL_FILES.wan.i2vLightningHigh, MODEL_FILES.wan.i2vLightningLow],
   wan_t2v: [MODEL_FILES.wan.clip, MODEL_FILES.wan.vae, MODEL_FILES.wan.t2vHigh, MODEL_FILES.wan.t2vLow, MODEL_FILES.wan.t2vLightningHigh, MODEL_FILES.wan.t2vLightningLow],
@@ -1182,4 +1294,5 @@ export const ENGINE_FILES = {
   h3_ref: [MODEL_FILES.minimax.clip, MODEL_FILES.minimax.vae, MODEL_FILES.minimax.audioVae, MODEL_FILES.minimax.ref2va, MODEL_FILES.minimax.refTurbo],
   ltx_ic: [MODEL_FILES.ltx.unet, MODEL_FILES.ltx.clip, MODEL_FILES.ltx.vae, MODEL_FILES.ltx.audioVae, MODEL_FILES.ltx.icLora],
   upscale_4k: [MODEL_FILES.seedvr2.dit, MODEL_FILES.seedvr2.vae],
+  sound: [MODEL_FILES.stableAudio.checkpoint, MODEL_FILES.stableAudio.clip],
 } as const;

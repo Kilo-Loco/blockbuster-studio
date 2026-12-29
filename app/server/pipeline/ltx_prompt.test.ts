@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CAMERA_MOVE_BY_ID } from '../../shared/presets';
-import { loraFamilyFromBaseModel } from '../loras/import';
+import { civitaiFamily, loraFamilyFromBaseModel } from '../loras/import';
 import { LTX_FIRST_FRAME_LINE, formatLtxPrompt } from './ltx_prompt';
 import { buildClipWorkflow, type ClipRequest } from './video_backend';
 
@@ -92,5 +92,12 @@ describe('Civitai base model → LTX LoRA family', () => {
     expect(loraFamilyFromBaseModel('LTX Video 2', 'zimage')).toBe('ltx2');
     expect(loraFamilyFromBaseModel('LTXV', 'zimage')).toBe('zimage');
     expect(loraFamilyFromBaseModel('LTX Video 0.9', 'wan22')).toBe('wan22');
+  });
+
+  it('refuses a Civitai LoRA for a model the studio lacks, unless the user picked a family', () => {
+    expect(civitaiFamily('LTXV 2.3', undefined)).toBe('ltx2');
+    expect(civitaiFamily('SDXL 1.0', 'zimage')).toBe('zimage');
+    expect(() => civitaiFamily('SDXL 1.0', undefined)).toThrow(/SDXL 1\.0/);
+    expect(() => civitaiFamily(undefined, undefined)).toThrow(/unnamed base model/);
   });
 });

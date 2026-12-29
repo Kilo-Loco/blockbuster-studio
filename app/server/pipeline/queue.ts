@@ -30,6 +30,8 @@ let currentJobId: ID | null = null;
 const canceledJobs = new Set<ID>();
 const lastProgressEmit = new Map<ID, number>();
 const PROGRESS_THROTTLE_MS = 250; // ~4/s
+/** Shown instead of the runner's stage while ComfyUI is loading models (see ComfyClient.loadingModels). */
+export const LOADING_MODELS_STAGE = 'Loading models (first run is slow)';
 
 export function init(comfy: ComfyClient) {
   comfyClient = comfy;
@@ -129,7 +131,7 @@ export function retry(id: ID): Job | undefined {
 // One 24 GB GPU can hold only one engine at a time, and switching costs seconds (RAM) to a
 // minute+ (network disk). When several jobs wait, prefer the next one that uses the engine that
 // is already loaded, but never let the oldest job be skipped more than MAX_SKIPS times.
-export type ModelFamily = 'zimage' | 'qwen' | 'wan' | 'animate' | 'tts';
+export type ModelFamily = 'zimage' | 'qwen' | 'ming' | 'wan' | 'animate' | 'tts' | 'sound';
 const MAX_SKIPS = 4;
 const skips = new Map<ID, number>();
 let loadedFamily: ModelFamily | null = null;
@@ -141,6 +143,7 @@ export function jobFamilies(job: Pick<Job, 'type' | 'params'>): [ModelFamily, Mo
     case 'generate':
       if (engine === 'zimage') return ['zimage', 'zimage'];
       if (engine === 'qwen_edit' || engine === 'qwen_angle') return ['qwen', 'qwen'];
+      if (engine === 'ming_image') return ['ming', 'ming'];
       if (engine === 'wan_i2v') return ['wan', 'wan'];
       if (engine === 'wan_t2v') return ['zimage', 'wan']; // keyframe first, then animate
       if (engine === 'wan_animate') return ['animate', 'animate'];
@@ -159,6 +162,8 @@ export function jobFamilies(job: Pick<Job, 'type' | 'params'>): [ModelFamily, Mo
     case 'character_voice':
     case 'dialogue_line':
       return ['tts', 'tts'];
+    case 'sound_effect':
+      return ['sound', 'sound'];
     default:
       return null;
   }
@@ -227,8 +232,10 @@ async function tick() {
       const t = Date.now();
       const last = lastProgressEmit.get(next.id) ?? 0;
       const clamped = Math.max(0, Math.min(1, frac));
-      const updated = jobsRepo.update(next.id, { progress: clamped, stage })!;
-      if (t - last >= PROGRESS_THROTTLE_MS) {
+      const shown = comfyClient?.loadingModels ? LOADING_MODELS_STAGE : stage;
+      const stageChanged = shown !== jobsRepo.get(next.id)?.stage;
+      const updated = jobsRepo.update(next.id, { progress: clamped, stage: shown })!;
+      if (stageChanged || t - last >= PROGRESS_THROTTLE_MS) {
         lastProgressEmit.set(next.id, t);
         emit({ type: 'job', job: updated });
       }

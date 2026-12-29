@@ -5,6 +5,7 @@ import {
   characters as charactersRepo,
   jobs as jobsRepo,
   locations as locationsRepo,
+  loras as lorasRepo,
   projects as projectsRepo,
   scenes as scenesRepo,
   shots as shotsRepo,
@@ -15,16 +16,20 @@ import { enqueue } from '../pipeline/queue';
 import { withStatusUrl } from '../pipeline/wait';
 import { checkStoryboard, rememberResponse, rememberedResponse, storyboardEnvFrom, writeStoryboard, type StoryboardEnv } from '../storyboard';
 
-import { buildShotPlan, type ShotContext } from '../pipeline/prompts';
+import { buildShotPlan, resolveMotionLoras, type ShotContext } from '../pipeline/prompts';
+import { describeLoraUse, shotClipModel } from '../loras/usage';
 import { currentVideoModel, getSystemInfo, isEngineAvailable, isVoiceReady } from '../system';
 import { queueLine, queueProjectVoices } from '../voice/lines';
 import { aimCamera, completeBlocking, defaultLocationMap, placeCamera } from '../../shared/camera';
 import { generateBreakdown, applyBreakdown } from '../ai/breakdown';
+import { MAX_UPLOAD_VIDEO_SEC } from '../pipeline/media';
 import { previsShotDurations } from '../pipeline/previs';
 import { sceneCastIds } from '../pipeline/reference_sheet';
+import { buildStoryboardSheet } from '../pipeline/storyboard_sheet';
 import { parsePrevisSequences, previsCutsFromShots } from '../../shared/previs';
 import type { ComfyClient } from '../comfy/client';
 import type { BreakdownDraft, Character, ID, Job, Project, ProjectDetail, Scene, Shot } from '../../shared/types';
+import { aspectError } from '../../shared/presets';
 
 /** Recomputes and persists every shot's durationSec from the scene's previsCuts (see docs on Scene.previsCuts):
  *  the scene's previsCuts must already be set to the value being applied. Used by both PATCH /api/scenes/:id
@@ -109,6 +114,8 @@ export function projectsRoutes(comfy: ComfyClient) {
   app.post('/api/projects', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     if (!body.name) return c.json({ error: 'missing name' }, 400);
+    const badAspect = body.aspect === undefined ? undefined : aspectError(body.aspect);
+    if (badAspect) return c.json({ error: badAspect }, 400);
     if (body.mode !== undefined && body.mode !== 'previs' && body.mode !== 'script') {
       return c.json({ error: `mode must be "previs" or "script" (got ${JSON.stringify(body.mode)})` }, 400);
     }
@@ -124,6 +131,8 @@ export function projectsRoutes(comfy: ComfyClient) {
 
   app.patch('/api/projects/:id', async (c) => {
     const body = await c.req.json().catch(() => ({}));
+    const badAspect = body.aspect === undefined ? undefined : aspectError(body.aspect);
+    if (badAspect) return c.json({ error: badAspect }, 400);
     if (body.grade !== undefined && body.grade !== 'none' && body.grade !== 'film') {
       return c.json({ error: `grade must be "none" or "film" (got ${JSON.stringify(body.grade)})` }, 400);
     }
@@ -218,6 +227,18 @@ export function projectsRoutes(comfy: ComfyClient) {
     }
     const chosen = sequences[sequenceIndex]!;
 
+    // A video shorter than its own shot list would silently squeeze the last shots, so say so instead.
+    const endSec = Math.max(...chosen.shots.map((s) => s.endSec));
+    for (const [label, id] of [['previs video', scene.previsAssetId], ['depth video', scene.previsDepthAssetId]] as const) {
+      const sec = id ? assetsRepo.get(id)?.durationSec : undefined;
+      if (sec && sec < endSec - 0.25) {
+        return c.json(
+          { error: `The scene's ${label} is ${sec.toFixed(1)} s but this sequence needs ${endSec.toFixed(1)} s. Uploads that have to be converted keep their first ${MAX_UPLOAD_VIDEO_SEC} s: split a longer scene, or pick the matching sequence.` },
+          400,
+        );
+      }
+    }
+
     const existingShots = shotsRepo.listByScene(scene.id);
     if (existingShots.length > chosen.shots.length) {
       return c.json(
@@ -260,6 +281,12 @@ export function projectsRoutes(comfy: ComfyClient) {
     if (!scene) return c.json({ error: 'not found' }, 404);
     const job = enqueue({ type: 'scene_reference_sheet', title: `Reference sheet: ${scene.title}`, params: { sceneId: scene.id }, projectId: scene.projectId });
     return c.json(withStatusUrl(job), 202);
+  });
+
+  /** One readable page of the cast, locations and every shot's frame, to check before rendering clips. */
+  app.post('/api/projects/:id/storyboard-sheet', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { sceneId?: string };
+    return c.json(await buildStoryboardSheet(c.req.param('id'), body.sceneId || undefined), 201);
   });
 
   app.post('/api/projects/:id/scenes/reorder', async (c) => {
@@ -356,12 +383,18 @@ export function projectsRoutes(comfy: ComfyClient) {
     try {
       const ctx = await shotContextFor(shot, comfy);
       const plan = buildShotPlan(ctx);
+      const refs = shot.loras ?? [];
+      const lookup = new Map(refs.length ? lorasRepo.list().map((l) => [l.id, l]) : []);
+      const loraUse = refs.length
+        ? describeLoraUse({ refs, lookup, frameMode: plan.mode, clipModel: await shotClipModel(comfy, ctx.scene, shot, resolveMotionLoras(ctx, lookup)), keyframePrompt: plan.keyframePrompt, motionPrompt: plan.motionPrompt })
+        : undefined;
       return c.json({
         angle: plan.angle,
         placements: plan.placements,
         keyframePrompt: plan.keyframePrompt,
         motionPrompt: plan.motionPrompt,
         mode: plan.mode,
+        loraUse,
       });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);

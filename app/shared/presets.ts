@@ -1,6 +1,21 @@
-import type { AspectRatio, CameraMoveId, Distance, ShotSize, TimeOfDay, VideoModelId, VideoQuality } from './types';
+import type { AspectRatio, CameraMoveId, Distance, LoraFamily, ShotSize, TimeOfDay, VideoModelId, VideoQuality } from './types';
 
-export const ASPECTS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+/** Every aspect a film or render can use. AspectRatio is derived from this list. */
+export const ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '1.91:1', '4:5', '2:3'] as const;
+/** Perform (Wan Animate) is offered at these only. */
+export const PERFORM_ASPECTS: readonly AspectRatio[] = ['16:9', '9:16', '1:1'];
+
+export const isAspect = (v: unknown): v is AspectRatio => typeof v === 'string' && (ASPECTS as readonly string[]).includes(v);
+
+/** A request's aspect error, or undefined when it's one of ASPECTS. */
+export const aspectError = (v: unknown): string | undefined =>
+  isAspect(v) ? undefined : `aspect must be one of ${ASPECTS.join(', ')} (got ${JSON.stringify(v)})`;
+
+/** '1.91:1' → [1.91, 1]. */
+export function aspectParts(aspect: AspectRatio): [number, number] {
+  const [w, h] = aspect.split(':').map(Number);
+  return [w, h];
+}
 
 /** Z-Image / Qwen-Edit output sizes (~1 MP, multiples of 16). */
 export const IMAGE_SIZES: Record<AspectRatio, { width: number; height: number }> = {
@@ -10,6 +25,9 @@ export const IMAGE_SIZES: Record<AspectRatio, { width: number; height: number }>
   '4:3': { width: 1152, height: 864 },
   '3:4': { width: 864, height: 1152 },
   '21:9': { width: 1536, height: 640 },
+  '1.91:1': { width: 1408, height: 736 },
+  '4:5': { width: 896, height: 1120 },
+  '2:3': { width: 832, height: 1248 },
 };
 
 /** Wan 2.2 sizes. 'fast' ≈ 480p (≈1–2 min on a 4090 with Lightning), 'hd' = 720p (several minutes). */
@@ -21,6 +39,9 @@ export const VIDEO_SIZES: Record<VideoQuality, Record<AspectRatio, { width: numb
     '4:3': { width: 736, height: 544 },
     '3:4': { width: 544, height: 736 },
     '21:9': { width: 960, height: 416 },
+    '1.91:1': { width: 832, height: 448 },
+    '4:5': { width: 576, height: 720 },
+    '2:3': { width: 512, height: 768 },
   },
   hd: {
     '16:9': { width: 1280, height: 720 },
@@ -29,24 +50,42 @@ export const VIDEO_SIZES: Record<VideoQuality, Record<AspectRatio, { width: numb
     '4:3': { width: 1088, height: 816 },
     '3:4': { width: 816, height: 1088 },
     '21:9': { width: 1344, height: 576 },
+    '1.91:1': { width: 1344, height: 704 },
+    '4:5': { width: 896, height: 1152 },
+    '2:3': { width: 768, height: 1152 },
   },
 };
 
 /** Short names for the video models, as the UI and agents show them. */
 export const VIDEO_MODEL_LABEL: Record<VideoModelId, string> = { wan: 'Wan 2.2', minimax_h3: 'MiniMax H3', ltx_2_5: 'LTX-2.5' };
 
+/** The LoRA family each video model loads; it ignores every other family. */
+export const VIDEO_LORA_FAMILY: Record<VideoModelId, LoraFamily> = { wan: 'wan22', minimax_h3: 'minimax_h3', ltx_2_5: 'ltx2' };
+export const LORA_FAMILY_LABEL: Record<LoraFamily, string> = {
+  zimage: 'Z-Image',
+  qwen_edit: 'Qwen Edit',
+  wan22: VIDEO_MODEL_LABEL.wan,
+  minimax_h3: VIDEO_MODEL_LABEL.minimax_h3,
+  ltx2: VIDEO_MODEL_LABEL.ltx_2_5,
+};
+
 export const WAN_FPS = 16;
 /** Clip lengths offered per video model. Wan 2.2 tops out at 121 frames (~7.5 s at 16 fps);
- *  MiniMax H3 is trained for 4–15 s; LTX-2.5 renders 24 fps on an 8k+1 frame grid. */
+ *  MiniMax H3 is trained for 4–15 s; LTX-2.5 renders 24 fps on an 8k+1 frame grid, up to the 20 s its own
+ *  duration predictor is capped at. */
 export const VIDEO_DURATIONS: Record<VideoModelId, readonly number[]> = {
   wan: [2, 3, 4, 5, 6, 7],
   minimax_h3: [4, 5, 6, 8, 10, 12, 15],
-  ltx_2_5: [4, 5, 6, 8, 10],
+  ltx_2_5: [4, 5, 6, 8, 10, 15, 20],
 };
 
+/** Longest LTX-2.5 clip guided by a previs, control video or reference sheet: the guide frames add memory, and
+ *  longer ones haven't been measured. */
+const LTX_GUIDED_MAX_SEC = 10;
+
 /** Longest HD clip on a 24 GB card, per model; longer HD clips need ≥ 30 GB (docs/research/2026-09-model-review.md).
- *  H3: 1280×736 fits 10 s, a 15 s clip peaked at 29 GB. LTX-2.5 renders its full 4–10 s range in HD on a 4090. */
-export const HD_MAX_SEC_24GB: Partial<Record<VideoModelId, number>> = { minimax_h3: 10 };
+ *  H3: 1280×736 fits 10 s, a 15 s clip peaked at 29 GB. LTX-2.5 HD is measured up to 10 s on a 4090. */
+export const HD_MAX_SEC_24GB: Partial<Record<VideoModelId, number>> = { minimax_h3: 10, ltx_2_5: 10 };
 const LONG_HD_MIN_VRAM_MB = 30_000;
 
 /** MiniMax H3 Ref2VA at HD with a reference video attached: 5 s fits 32 GB; 9–11 s ran out of memory in the
@@ -65,10 +104,12 @@ export interface DurationContext {
   quality?: VideoQuality;
   /** GPU memory; unknown counts as 24 GB. */
   vramTotalMB?: number;
+  /** The clip follows a previs, control video or reference sheet. */
+  guided?: boolean;
 }
 
 export function durationsFor(model: VideoModelId | null | undefined, ctx: DurationContext = {}): readonly number[] {
-  const all = VIDEO_DURATIONS[model ?? 'wan'];
+  const all = VIDEO_DURATIONS[model ?? 'wan'].filter((d) => !(ctx.guided && model === 'ltx_2_5') || d <= LTX_GUIDED_MAX_SEC);
   const hdMax = model ? HD_MAX_SEC_24GB[model] : undefined;
   if (hdMax && ctx.quality === 'hd' && (ctx.vramTotalMB ?? 0) < LONG_HD_MIN_VRAM_MB) return all.filter((d) => d <= hdMax);
   return all;

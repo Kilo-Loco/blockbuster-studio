@@ -33,8 +33,11 @@ Errors: non-2xx with an `ApiError` body `{ error: string, detail?: unknown }`.
 | GET | `/media/*` | file bytes (images, mp4 with HTTP Range support, thumbnails, wav) |
 | GET | `/api/assets/:id/frames?n=6&width=320` | JPEG for review: a video's `n` (1–12) evenly spaced frames tiled into one contact sheet (tile `width` 160–640; headers `X-Frame-Times`, `X-Grid`), or an image downscaled to `3 × width` |
 | POST | `/api/assets/:id/link` | → `{url, path, expiresAt, bytes}`: a download link valid for 15 minutes without credentials |
+| POST | `/api/assets/:id/crop` | `{x, y, w, h, longSide?}` (fractions of the image) → a new, enlarged image `Asset` |
 | GET | `/dl/:id/:exp/:sig/:name` **public** | the file, if the signature is valid and unexpired (403 otherwise) |
-| POST | `/api/uploads` | multipart `file` (image/*, video/*, or audio/* → normalized to 24 kHz mono WAV ≤ 30 s, kind `audio`; ≤ 500 MB), optional `projectId` → `Asset` |
+| POST | `/api/uploads` | multipart `file` (image/*, video/*, or audio/* → normalized to 24 kHz mono WAV ≤ 30 s, kind `audio`; add `use=soundtrack` to keep music or an effect whole, in 48 kHz stereo; ≤ 500 MB), optional `projectId` → `Asset` |
+| POST | `/api/uploads/link` | → `{url, path, expiresAt}`: a link that takes uploads for 15 minutes without credentials: `curl -T face.png "<url>face.png"` |
+| PUT | `/up/:exp/:sig/:name?use=` **public** | the file as the request body, if the signature is valid and unexpired (403 otherwise); the name's extension sets the kind → `Asset` |
 | GET | `/api/assets?kind=&favorite=1&projectId=&shotId=&q=&cursor=&limit=` | → `Paged<Asset>` newest first (default limit 60; audio only with `kind=audio`) |
 | GET | `/api/assets/:id` | → `Asset` |
 | PATCH | `/api/assets/:id` | `{favorite?}` → `Asset` |
@@ -68,6 +71,8 @@ Engine semantics for `POST /api/generate`:
   video is re-timed to 16 fps and cut to the clip length (≤ 81 frames); `durationSec` and `quality` apply.
   A shot with `controlVideoAssetId` (`/api/shots/:id/select`, `update_shot`) renders the same way, with its keyframe
   as the reference image.
+  `controlMode: "layout"` (`ltx_ic`): finishes a 3D animation instead. `controlVideoAssetId` is the animation and
+  `referenceAssetIds[0]` (required) its first frame in the finished look; needs the `ltx_layout` model group.
 - `h3_ref`: `referenceAssetIds` (1–9 image assets: sheets and plates) and/or `referenceVideoAssetIds` (up to 3 videos,
   re-timed to 24 fps, ≤ 15 s) plus a prompt → `count` clips with sound (MiniMax H3 Ref2VA, `DOWNLOAD_MINIMAX_REF_MODELS`).
   A prompt already in H3's six-field reference format passes through; otherwise every image becomes a
@@ -101,7 +106,7 @@ Engine semantics for `POST /api/generate`:
 | POST | `/api/locations/:id/angles` | `{angle: AngleSpec}` → `Job` (cached in `angleViews`) |
 | GET/POST | `/api/styles` ; GET/PATCH/DELETE `/api/styles/:id` | |
 | GET | `/api/loras?family=` | → `Lora[]` (bundled speed LoRAs hidden) |
-| POST | `/api/loras/import` | `LoraImportRequest` → `Lora` (status `downloading`; progress via `lora` events) |
+| POST | `/api/loras/import` | `LoraImportRequest` → `Lora` + `jobId` (status `downloading`; progress via `lora` events). The job fails when Civitai's base model isn't one the studio renders with and no `family` was sent |
 | POST | `/api/loras/upload` | multipart `file` (.safetensors) + `family`, `kind`, `name`, `triggerWord` → `Lora` |
 | POST | `/api/loras/train` | `LoraTrainRequest` → `Job` (type `lora_train`) |
 | PATCH/DELETE | `/api/loras/:id` | |
@@ -120,7 +125,7 @@ Engine semantics for `POST /api/generate`:
 | PATCH/DELETE | `/api/shots/:id` | |
 | POST | `/api/scenes/:id/shots/reorder` | `{shotIds: ID[]}` → `ProjectDetail` |
 | POST | `/api/shots/:id/duplicate` | → `Shot` |
-| GET | `/api/shots/:id/preview` | → `{angle: AngleSpec & {azimuthDeg, elevationDeg}, placements: ScreenPlacement[], keyframePrompt: string, motionPrompt: string, mode: 'compose'|'generate'}` (the auto prompts, for display) |
+| GET | `/api/shots/:id/preview` | → `{angle: AngleSpec & {azimuthDeg, elevationDeg}, placements: ScreenPlacement[], keyframePrompt: string, motionPrompt: string, mode: 'compose'|'generate', loraUse?: ShotLoraUse[]}` (the auto prompts, for display, and whether each of the shot's own LoRAs will be used) |
 | POST | `/api/shots/:id/keyframe` | → 202 `Job` |
 | POST | `/api/shots/:id/video` | → 202 `Job` (400 without a keyframe) |
 | POST | `/api/shots/:id/line` | → 202 `Job` (record the line in its speaker's voice; a PATCH of `dialogue`, `dialogueSpeakerId` or `characterIds` queues this automatically) |
@@ -129,6 +134,7 @@ Engine semantics for `POST /api/generate`:
 | POST | `/api/projects/:id/voices` | → 202 `{jobIds, voiceJobs, lineJobs, needsVoice[]}` (voices for speakers with a `voiceHint`, then every missing or stale line) |
 | POST | `/api/projects/:id/export` | → 202 `Job` (ffmpeg concat of shot videos in order → `exportAssetId`; each silent clip gets its shot's recorded line mixed in; a take longer than its shot's `durationSec` is cut to it) |
 | POST | `/api/projects/:id/storyboard?validate=1` | Storyboard plan (below) → `{ok, errors[], warnings[], previews[], estimate}`; `validate=1` writes nothing; without it the plan is appended (201, plus `project: ProjectDetail`). 422 lists every problem. `Idempotency-Key` header: a retry within 24 h returns the first result |
+| POST | `/api/projects/:id/storyboard-sheet` | `{sceneId?}` → `{asset, shots, missingFrames[]}`: one captioned page of the cast, locations and shot frames, from pictures already rendered (at most 24 shots) |
 | POST | `/api/projects/:id/breakdown` | `{script}` → `BreakdownDraft` (LLM; 400 if not configured) |
 | POST | `/api/projects/:id/breakdown/apply` | `BreakdownDraft` → `ProjectDetail` (creates missing characters/locations and appends scenes/shots with auto-placed cameras and blocking) |
 
@@ -174,13 +180,18 @@ The estimate counts reference images, frames and clips with rough minutes.
 | `get_project` | projects, or one project's scenes and shots with status and asset ids |
 | `create_storyboard` | the storyboard route above; `validate`, `idempotencyKey`, `projectId` or `newProject` |
 | `preview_shot` | `/api/shots/:id/preview` |
-| `update_shot`, `choose_take` | PATCH a shot (incl. `endKeyframeAssetId`, `videoModel`, `quality`); pick an earlier frame or clip |
+| `update_shot`, `choose_take` | PATCH a shot (incl. `endKeyframeAssetId`, `videoModel`, `quality`, `loras` by name; the answer's `loraUse` says which will be used); pick an earlier frame or clip |
+| `list_loras`, `import_lora` | the installed LoRAs and what each is made for; download one |
+| `generate_clip` | one clip outside any film, on the model its LoRAs are made for; `compare` renders it without and with them on one seed |
 | `generate_frames`, `animate_shots`, `export_film` | queue work; return job ids at once |
+| `generate_sound` | a sound effect, ambience bed or music from a description (`POST /api/sounds`, Stable Audio 3) |
+| `add_soundtrack` | lay sounds onto a finished film at exact times as one track (`POST /api/soundtracks`); `hitSec` puts a sound's loudest moment on a moment in the picture |
 | `wait_for_jobs` | long-poll ≤ 50 s; the model calls it again while `allDone` is false |
 | `cancel_job` | cancel |
 | `review_asset` | the contact sheet or downscaled image as image content |
 | `get_download_link` | the 15-minute link |
+| `create_upload_link` | a 15-minute no-credential link that takes uploads (`curl -T face.png "<url>face.png"`; images and videos are kept, audio is a 30 s voice clip unless you add `?use=soundtrack` after the file name, which keeps music/effects whole in 48 kHz stereo); each link is capped at 20 files / 2 GB — treat the link as a secret |
 
-No tool deletes anything or changes settings. The three long tools declare
+No tool deletes anything or changes settings. The long tools (`generate_*` for frames, clips, voices and sounds, `animate_shots`, `export_film`, `add_soundtrack`) declare
 `execution.taskSupport: "optional"`: a client that sends `params.task` gets an MCP Task that completes
 when the jobs finish (`tasks/get`, `tasks/result`); other clients get the job ids immediately.

@@ -50,12 +50,15 @@ const GROUP_ENV = {
   ltx: 'DOWNLOAD_LTX_MODELS',
   ltx_ic: 'DOWNLOAD_LTX_IC_MODELS',
   ltx_ingredients: 'DOWNLOAD_LTX_INGREDIENTS_MODELS',
+  ltx_layout: 'DOWNLOAD_LTX_LAYOUT_MODELS',
   voice: 'DOWNLOAD_VOICE_MODELS',
   perform: 'DOWNLOAD_PERFORM_MODELS',
   // Opt-in (restricted licenses, or slow): every preset ships them as false so they show up under Set overrides.
   minimax: 'DOWNLOAD_MINIMAX_MODELS',
   minimax_ref: 'DOWNLOAD_MINIMAX_REF_MODELS',
   upscale: 'DOWNLOAD_UPSCALE_MODELS',
+  sound: 'DOWNLOAD_SOUND_MODELS',
+  ming: 'DOWNLOAD_MING_MODELS',
   // The older Wan video engine (video, t2v, control, wan_vace) is left off the template: LTX-2.5 replaces it and
   // the downloader skips it while LTX is on. Its DOWNLOAD_* variables still work if added by hand (docs/OPERATING.md lists them).
 };

@@ -283,8 +283,8 @@ export function isPublicPath(pathname: string): boolean {
   if (pathname.startsWith('/api/')) return false;
   if (pathname.startsWith('/media/')) return false;
   if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return false;
-  // Signed download links carry their own proof (server/links.ts) and are checked by their route.
-  if (pathname.startsWith('/dl/')) return true;
+  // Signed download and upload links carry their own proof (server/links.ts) and are checked by their routes.
+  if (pathname.startsWith('/dl/') || pathname.startsWith('/up/')) return true;
   // Static SPA assets (index.html, JS, CSS, favicon) are public; the SPA itself gates on /api/session.
   return true;
 }

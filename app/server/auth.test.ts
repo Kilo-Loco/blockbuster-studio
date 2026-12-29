@@ -135,6 +135,6 @@ describe('public paths', () => {
   it('keeps the API, media and MCP behind auth; signed links check themselves', async () => {
     const auth = await loadAuth({ DATA_DIR: dataDir });
     for (const p of ['/api/system', '/media/a.png', '/mcp', '/mcp/x']) expect(auth.isPublicPath(p)).toBe(false);
-    for (const p of ['/', '/projects', '/assets/index.js', '/api/login', '/api/health', '/dl/abc/1/sig/x.mp4']) expect(auth.isPublicPath(p)).toBe(true);
+    for (const p of ['/', '/projects', '/assets/index.js', '/api/login', '/api/health', '/dl/abc/1/sig/x.mp4', '/up/1/sig/x.png']) expect(auth.isPublicPath(p)).toBe(true);
   });
 });

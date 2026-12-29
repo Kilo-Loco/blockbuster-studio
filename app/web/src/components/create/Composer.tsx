@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import type { AngleSpec, AspectRatio, Asset, EngineId, GenerateRequest, Lora, LoraFamily, VideoModelId } from '@shared/types';
-import { ASPECTS, CAMERA_MOVES, VIDEO_MIN_PER_SEC, clipMinutes, durationsFor, nearestDuration } from '@shared/presets';
+import { ASPECTS, CAMERA_MOVES, PERFORM_ASPECTS, aspectParts, VIDEO_LORA_FAMILY, VIDEO_MIN_PER_SEC, clipMinutes, durationsFor, nearestDuration } from '@shared/presets';
 import { api, ApiClientError, mediaUrl } from '../../lib/api';
 import { toast, useComposerStore, type ComposerMode } from '../../lib/store';
 import { useEngineState } from '../../hooks/useEngineState';
@@ -28,7 +28,6 @@ const MODE_ENGINES: Record<ComposerMode, EngineId[]> = {
   perform: ['wan_animate'],
 };
 
-const PERFORM_ASPECTS: AspectRatio[] = ['16:9', '9:16', '1:1'];
 
 const QUALITY_OPTIONS = [
   { value: 'fast' as const, label: 'Fast 480p' },
@@ -62,8 +61,6 @@ function estimateLabel(mode: ComposerMode, quality: 'fast' | 'hd', videoModel?: 
   return '~2s';
 }
 
-const VIDEO_LORA_FAMILY: Record<VideoModelId, LoraFamily> = { wan: 'wan22', minimax_h3: 'minimax_h3', ltx_2_5: 'ltx2' };
-
 function loraFamilyFor(mode: ComposerMode, videoModel?: VideoModelId | null): LoraFamily | undefined {
   if (mode === 'image') return 'zimage';
   // Video LoRAs must match the model that renders the clip (an opt-in model when it is installed).
@@ -81,7 +78,7 @@ function placeholderFor(mode: ComposerMode, videoModel?: VideoModelId | null): s
 }
 
 function AspectGlyph({ aspect }: { aspect: AspectRatio }) {
-  const [w, h] = aspect.split(':').map(Number);
+  const [w, h] = aspectParts(aspect);
   const scale = 13 / Math.max(w, h);
   return <span className="inline-block shrink-0 border border-current" style={{ width: Math.max(4, w * scale), height: Math.max(4, h * scale) }} />;
 }
@@ -99,7 +96,7 @@ export function Composer() {
   const visibleModeOptions = MODE_OPTIONS.filter((o) => anyEnabled(MODE_ENGINES[o.value]));
 
   const family = loraFamilyFor(mode, system?.videoModel);
-  // Clip lengths depend on the video model (Wan 2–7 s, MiniMax H3 4–15 s, LTX-2.5 4–10 s) and, for HD, on GPU memory.
+  // Clip lengths depend on the video model (Wan 2–7 s, MiniMax H3 4–15 s, LTX-2.5 4–20 s) and, for HD, on GPU memory.
   const durationCtx = { quality: composer.quality, vramTotalMB: system?.comfy.vramTotalMB };
   const durationOptions = durationsFor(system?.videoModel, durationCtx).map((d) => ({ value: String(d), label: `${d}s` }));
   useEffect(() => {
