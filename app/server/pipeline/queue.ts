@@ -131,7 +131,7 @@ export function retry(id: ID): Job | undefined {
 // One 24 GB GPU can hold only one engine at a time, and switching costs seconds (RAM) to a
 // minute+ (network disk). When several jobs wait, prefer the next one that uses the engine that
 // is already loaded, but never let the oldest job be skipped more than MAX_SKIPS times.
-export type ModelFamily = 'zimage' | 'qwen' | 'wan' | 'animate' | 'tts';
+export type ModelFamily = 'zimage' | 'qwen' | 'wan' | 'animate' | 'tts' | 'sound';
 const MAX_SKIPS = 4;
 const skips = new Map<ID, number>();
 let loadedFamily: ModelFamily | null = null;
@@ -161,6 +161,8 @@ export function jobFamilies(job: Pick<Job, 'type' | 'params'>): [ModelFamily, Mo
     case 'character_voice':
     case 'dialogue_line':
       return ['tts', 'tts'];
+    case 'sound_effect':
+      return ['sound', 'sound'];
     default:
       return null;
   }

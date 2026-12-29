@@ -14,6 +14,7 @@ const none: Record<EngineId, boolean> = {
   h3_ref: false,
   ltx_ic: false,
   upscale_4k: false,
+  sound: false,
 };
 const group = (id: ModelGroupStatus['id'], enabled: boolean): ModelGroupStatus => ({ id, label: id, enabled, ready: false, downloadedBytes: 0, totalBytes: 1 });
 

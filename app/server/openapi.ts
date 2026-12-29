@@ -168,6 +168,50 @@ export function openApiDocument() {
         },
       },
       '/api/projects/{id}/export': { post: { summary: 'Join every clip into one film', parameters: [id('id')], responses: { ...jobCreated(), ...errors } } },
+      '/api/sounds': {
+        post: {
+          summary: 'Make a sound effect, ambience or music from a description; the job outputs are audio assets',
+          requestBody: { required: true, content: json({ type: 'object', required: ['prompt', 'durationSec'], properties: { prompt: { type: 'string' }, durationSec: { type: 'number', minimum: 1, maximum: 380 }, count: { type: 'integer', minimum: 1, maximum: 4, default: 1 }, seed: { type: 'integer' }, projectId: { type: 'string' } } }) },
+          responses: { ...jobCreated(), '409': { description: 'The sound models are not installed' }, ...errors },
+        },
+      },
+      '/api/soundtracks': {
+        post: {
+          summary: "Lay sounds onto a finished video at exact times; the job output is the new video. Give videoAssetId, or projectId for a project's exported film",
+          requestBody: {
+            required: true,
+            content: json({
+              type: 'object',
+              required: ['cues'],
+              properties: {
+                videoAssetId: { type: 'string' },
+                projectId: { type: 'string' },
+                cues: {
+                  type: 'array',
+                  minItems: 1,
+                  maxItems: 100,
+                  items: {
+                    type: 'object',
+                    required: ['assetId'],
+                    properties: {
+                      assetId: { type: 'string' },
+                      startSec: { type: 'number' },
+                      hitSec: { type: 'number', description: "Instead of startSec: where the sound's loudest moment lands" },
+                      durationSec: { type: 'number' },
+                      gainDb: { type: 'number', default: 0 },
+                      fadeInSec: { type: 'number', default: 0 },
+                      fadeOutSec: { type: 'number', default: 0.05 },
+                    },
+                  },
+                },
+                keepOriginalSound: { type: 'boolean', default: true },
+                originalGainDb: { type: 'number', default: 0 },
+              },
+            }),
+          },
+          responses: { ...jobCreated(), ...errors },
+        },
+      },
       '/api/jobs': {
         get: {
           summary: 'Jobs by id, optionally waiting until they all finish',

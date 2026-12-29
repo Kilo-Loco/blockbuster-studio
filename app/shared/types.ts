@@ -8,7 +8,7 @@ export type ISODate = string;
 
 // ───────────────────────────── Models / engines ─────────────────────────────
 
-export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale';
+export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale' | 'sound';
 
 export interface ModelGroupStatus {
   id: ModelGroupId;
@@ -49,7 +49,8 @@ export type EngineId =
   | 'wan_vace' //          a control video (e.g. a Blender previs) + 1..N reference images (sheets) → that motion, keeping every sheet's identity (Wan 2.2 VACE-Fun)
   | 'h3_ref' //            reference images (character / vehicle / location sheets) + optional reference videos + prompt → clip with sound (MiniMax H3 Ref2VA)
   | 'ltx_ic' //            a control video (e.g. a Blender previs) + an optional reference image → that motion, rendered with sound (LTX-2.5 IC-LoRA union control)
-  | 'upscale_4k'; //       export-time 4K upscale of the finished film (SeedVR2); slow, opt-in
+  | 'upscale_4k' //        export-time 4K upscale of the finished film (SeedVR2); slow, opt-in
+  | 'sound'; //            text → sound effect, ambience or music (Stable Audio 3); opt-in
 
 export type EngineState = 'ready' | 'downloading' | 'off';
 
@@ -107,7 +108,9 @@ export type JobType =
   | 'lora_train'
   | 'lora_download'
   | 'character_voice' // design a character's voice from a description, or set it from an uploaded clip
-  | 'dialogue_line'; //  render a shot's line in its speaker's voice
+  | 'dialogue_line' //   render a shot's line in its speaker's voice
+  | 'sound_effect' //    text → sound effect, ambience or music
+  | 'soundtrack'; //     lay timed sounds onto a finished video as one track
 
 export interface Job {
   id: ID;

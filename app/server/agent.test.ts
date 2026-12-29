@@ -402,6 +402,7 @@ describe('MCP server', () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
       [
+        'add_soundtrack',
         'animate_shots',
         'build_character',
         'build_reference_sheet',
@@ -413,6 +414,7 @@ describe('MCP server', () => {
         'generate_character_sheets',
         'generate_clip',
         'generate_frames',
+        'generate_sound',
         'generate_voices',
         'get_diagnostics',
         'get_download_link',

@@ -12,7 +12,7 @@ import { registerRunner, type RunnerContext } from './queue';
 import { assets as assetsRepo, characters as charactersRepo, projects as projectsRepo, shots as shotsRepo } from '../db';
 import { DATA_DIR } from '../config';
 import { VIDEO_SIZES, aspectParts } from '../../shared/presets';
-import { assetDiskPath, hasFfmpeg, saveAsset } from './media';
+import { assetDiskPath, hasAudioStream, hasFfmpeg, saveAsset } from './media';
 import { LINE_START_SEC, lineState } from '../../shared/dialogue';
 import { ROOM_FILTER, ROOM_TONE_SOURCE } from '../voice/room';
 import { buildSeedVR2Upscale } from '../comfy/workflows';
@@ -20,15 +20,6 @@ import { isEngineAvailable } from '../system';
 import type { AspectRatio, Character, Shot } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
-
-async function hasAudioStream(file: string): Promise<boolean> {
-  try {
-    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', file]);
-    return stdout.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
 
 export const LINE_OFFSET_MS = LINE_START_SEC * 1000;
 

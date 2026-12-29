@@ -14,6 +14,7 @@ import { jobsRoutes } from './routes/jobs';
 import { systemRoutes } from './routes/system';
 import { diagnosticsRoutes } from './routes/diagnostics';
 import { projectsRoutes } from './routes/projects';
+import { soundRoutes } from './routes/sound';
 import { mcpRoutes } from './mcp';
 import { openApiRoutes } from './openapi';
 import { ComfyClient } from './comfy/client';
@@ -61,6 +62,7 @@ app.route('/', jobsRoutes);
 app.route('/', systemRoutes(comfy));
 app.route('/', diagnosticsRoutes(comfy));
 app.route('/', projectsRoutes(comfy));
+app.route('/', soundRoutes(comfy));
 app.route('/', openApiRoutes);
 app.route('/', mcpRoutes(comfy, (p, init) => Promise.resolve(app.request(p, init))));
 

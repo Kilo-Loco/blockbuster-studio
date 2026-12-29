@@ -199,6 +199,15 @@ export function toLoraFiles(refs: LoraRef[] | undefined): LoraFile[] {
   return files;
 }
 
+export async function hasAudioStream(file: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', file]);
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Upload an existing asset's file to ComfyUI so it can be used as a LoadImage input. */
 export async function uploadAssetToComfy(comfy: ComfyClient, asset: Asset): Promise<string> {
   const bytes = await fs.readFile(assetDiskPath(asset));

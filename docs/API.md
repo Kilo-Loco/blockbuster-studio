@@ -178,11 +178,13 @@ The estimate counts reference images, frames and clips with rough minutes.
 | `list_loras`, `import_lora` | the installed LoRAs and what each is made for; download one |
 | `generate_clip` | one clip outside any film, on the model its LoRAs are made for; `compare` renders it without and with them on one seed |
 | `generate_frames`, `animate_shots`, `export_film` | queue work; return job ids at once |
+| `generate_sound` | a sound effect, ambience bed or music from a description (`POST /api/sounds`, Stable Audio 3) |
+| `add_soundtrack` | lay sounds onto a finished film at exact times as one track (`POST /api/soundtracks`); `hitSec` puts a sound's loudest moment on a moment in the picture |
 | `wait_for_jobs` | long-poll ≤ 50 s; the model calls it again while `allDone` is false |
 | `cancel_job` | cancel |
 | `review_asset` | the contact sheet or downscaled image as image content |
 | `get_download_link` | the 15-minute link |
 
-No tool deletes anything or changes settings. The long tools (`generate_*` for frames, clips and voices, `animate_shots`, `export_film`) declare
+No tool deletes anything or changes settings. The long tools (`generate_*` for frames, clips, voices and sounds, `animate_shots`, `export_film`, `add_soundtrack`) declare
 `execution.taskSupport: "optional"`: a client that sends `params.task` gets an MCP Task that completes
 when the jobs finish (`tasks/get`, `tasks/result`); other clients get the job ids immediately.

@@ -301,7 +301,7 @@ export class ComfyClient {
     const files: ComfyOutputFile[] = [];
     const outputs = hist?.outputs ?? {};
     for (const node of Object.values(outputs) as any[]) {
-      const images = node.images ?? node.gifs ?? [];
+      const images = [...(node.images ?? node.gifs ?? []), ...(node.audio ?? [])];
       for (const img of images) {
         // Only saved results. Nodes like LoadVideo also report a UI preview of their *input*
         // (type 'input'), and preview nodes write to 'temp'; neither is a generation result.
