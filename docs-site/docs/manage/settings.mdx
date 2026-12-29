@@ -52,7 +52,7 @@ Runpod shows a pod's environment variables in plain text to anyone, and any tool
 
 ### Choose which models download
 
-Everything is on by default. To make the install smaller, set a switch to `false` under **Set overrides** before you deploy (or later with **Edit Pod**; a switch turned back on downloads on the next start).
+Models are on by default unless the table says otherwise. The default set is about 128 GB, so pick a volume larger than 180 GB if you turn on several of the others. To make the install smaller, set a switch to `false` under **Set overrides** before you deploy (or later with **Edit Pod**; a switch turned back on downloads on the next start).
 
 | Variable | Models | About |
 |---|---|---|
@@ -66,7 +66,7 @@ Everything is on by default. To make the install smaller, set a switch to `false
 | `DOWNLOAD_PERFORM_MODELS` | Perform (Wan Animate) | 25 GB |
 | `DOWNLOAD_MINIMAX_MODELS`, `DOWNLOAD_MINIMAX_REF_MODELS` | MiniMax H3, an optional video engine (off by default; see its license above) | 42 GB each |
 | `DOWNLOAD_UPSCALE_MODELS` | 4K export upscale (SeedVR2, off by default) | 9 GB |
-| `DOWNLOAD_SOUND_MODELS` | Sound effects and soundtracks (Stable Audio 3, off by default; [free under $1M annual revenue](https://stability.ai/community-license-agreement)) | 10 GB |
+| `DOWNLOAD_SOUND_MODELS` | Sound effects and soundtracks, for agents (Stable Audio 3, off by default; [free under $1M annual revenue](https://stability.ai/community-license-agreement)) | 10 GB |
 | `DOWNLOAD_MING_MODELS` | Pictures from up to 8 references, for agents (Ming-Image 0.2, off by default) | 26 GB |
 
 ## Agent access

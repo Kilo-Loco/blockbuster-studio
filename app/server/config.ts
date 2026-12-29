@@ -84,4 +84,4 @@ function loadOrCreateSessionSecret(): string {
 
 export const SESSION_SECRET = loadOrCreateSessionSecret();
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
