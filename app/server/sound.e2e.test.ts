@@ -96,6 +96,46 @@ afterAll(async () => {
   await client?.close();
 });
 
+describe.skipIf(!hasFfmpeg)('uploading a finished film', () => {
+  const uploadOf = async (name: string, ffmpegArgs: string[]) => {
+    const file = path.join(dataDir, name);
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', ...ffmpegArgs, file]);
+    const form = new FormData();
+    form.append('file', new Blob([fs.readFileSync(file)], { type: 'video/mp4' }), name);
+    return { file, asset: await (await fetch(`${base}/api/uploads`, { method: 'POST', headers, body: form })).json() as any };
+  };
+
+  it('keeps a film that already plays everywhere whole and untouched', async () => {
+    const { file, asset } = await uploadOf('long.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=320x176:rate=24', '-t', '45', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast']);
+    expect(asset.durationSec).toBeCloseTo(45, 1);
+    expect(pictureHash(mediaFile(asset))).toBe(pictureHash(file));
+  });
+
+  it('keeps music for a soundtrack whole and in stereo, and a voice clip short and mono', async () => {
+    const song = path.join(dataDir, 'song.mp3');
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '40', '-ac', '2', song]);
+    const upload = async (fields: Record<string, string>) => {
+      const form = new FormData();
+      form.append('file', new Blob([fs.readFileSync(song)], { type: 'audio/mpeg' }), 'song.mp3');
+      for (const [k, v] of Object.entries(fields)) form.append(k, v);
+      const asset = (await (await fetch(`${base}/api/uploads`, { method: 'POST', headers, body: form })).json()) as any;
+      const format = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=sample_rate,channels', '-of', 'csv=p=0', mediaFile(asset)], { encoding: 'utf8' }).trim();
+      return { durationSec: asset.durationSec, format };
+    };
+    const [music, voice] = [await upload({ use: 'soundtrack' }), await upload({})];
+    expect(music.durationSec).toBeCloseTo(40, 0);
+    expect(music.format).toBe('48000,2');
+    expect(voice.durationSec).toBeCloseTo(30, 0);
+    expect(voice.format).toBe('24000,1');
+  });
+
+  it('still converts a video that would not play everywhere', async () => {
+    const { asset } = await uploadOf('fast.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=60', '-t', '125', '-pix_fmt', 'yuv444p', '-c:v', 'libx264', '-preset', 'ultrafast']);
+    expect(asset.durationSec).toBeCloseTo(120, 0);
+    expect(asset.fps).toBe(30);
+  });
+});
+
 describe.skipIf(!hasFfmpeg)('sound effects', () => {
   let bed: any;
 

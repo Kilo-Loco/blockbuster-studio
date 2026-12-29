@@ -34,7 +34,9 @@ Errors: non-2xx with an `ApiError` body `{ error: string, detail?: unknown }`.
 | GET | `/api/assets/:id/frames?n=6&width=320` | JPEG for review: a video's `n` (1–12) evenly spaced frames tiled into one contact sheet (tile `width` 160–640; headers `X-Frame-Times`, `X-Grid`), or an image downscaled to `3 × width` |
 | POST | `/api/assets/:id/link` | → `{url, path, expiresAt, bytes}`: a download link valid for 15 minutes without credentials |
 | GET | `/dl/:id/:exp/:sig/:name` **public** | the file, if the signature is valid and unexpired (403 otherwise) |
-| POST | `/api/uploads` | multipart `file` (image/*, video/*, or audio/* → normalized to 24 kHz mono WAV ≤ 30 s, kind `audio`; ≤ 500 MB), optional `projectId` → `Asset` |
+| POST | `/api/uploads` | multipart `file` (image/*, video/*, or audio/* → normalized to 24 kHz mono WAV ≤ 30 s, kind `audio`; add `use=soundtrack` to keep music or an effect whole, in 48 kHz stereo; ≤ 500 MB), optional `projectId` → `Asset` |
+| POST | `/api/uploads/link` | → `{url, path, expiresAt}`: a link that takes uploads for 15 minutes without credentials: `curl -T face.png "<url>face.png"` |
+| PUT | `/up/:exp/:sig/:name?use=` **public** | the file as the request body, if the signature is valid and unexpired (403 otherwise); the name's extension sets the kind → `Asset` |
 | GET | `/api/assets?kind=&favorite=1&projectId=&shotId=&q=&cursor=&limit=` | → `Paged<Asset>` newest first (default limit 60; audio only with `kind=audio`) |
 | GET | `/api/assets/:id` | → `Asset` |
 | PATCH | `/api/assets/:id` | `{favorite?}` → `Asset` |

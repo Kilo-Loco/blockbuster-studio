@@ -22,6 +22,7 @@ import { currentVideoModel, getSystemInfo, isEngineAvailable, isVoiceReady } fro
 import { queueLine, queueProjectVoices } from '../voice/lines';
 import { aimCamera, completeBlocking, defaultLocationMap, placeCamera } from '../../shared/camera';
 import { generateBreakdown, applyBreakdown } from '../ai/breakdown';
+import { MAX_UPLOAD_VIDEO_SEC } from '../pipeline/media';
 import { previsShotDurations } from '../pipeline/previs';
 import { sceneCastIds } from '../pipeline/reference_sheet';
 import { parsePrevisSequences, previsCutsFromShots } from '../../shared/previs';
@@ -224,6 +225,18 @@ export function projectsRoutes(comfy: ComfyClient) {
       sequenceIndex = matched >= 0 ? matched : 0;
     }
     const chosen = sequences[sequenceIndex]!;
+
+    // A video shorter than its own shot list would silently squeeze the last shots, so say so instead.
+    const endSec = Math.max(...chosen.shots.map((s) => s.endSec));
+    for (const [label, id] of [['previs video', scene.previsAssetId], ['depth video', scene.previsDepthAssetId]] as const) {
+      const sec = id ? assetsRepo.get(id)?.durationSec : undefined;
+      if (sec && sec < endSec - 0.25) {
+        return c.json(
+          { error: `The scene's ${label} is ${sec.toFixed(1)} s but this sequence needs ${endSec.toFixed(1)} s. Uploads that have to be converted keep their first ${MAX_UPLOAD_VIDEO_SEC} s: split a longer scene, or pick the matching sequence.` },
+          400,
+        );
+      }
+    }
 
     const existingShots = shotsRepo.listByScene(scene.id);
     if (existingShots.length > chosen.shots.length) {

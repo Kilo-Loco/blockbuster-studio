@@ -314,6 +314,17 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
   );
 
   server.registerTool(
+    'create_upload_link',
+    {
+      title: 'Upload link',
+      description:
+        'A link that takes files from your computer for 15 minutes, without credentials: curl -T face.png "<url>face.png" (one file per command; the name goes after the last slash). Images (png, jpg, webp), videos (mp4, mov, webm) and audio (wav, mp3, m4a). Audio is kept as a short voice clip; for music or an effect to use with add_soundtrack, put ?use=soundtrack after the file name. Each upload answers with the new asset; use its id as an asset id in the other tools. Treat the link as a secret.',
+      inputSchema: {},
+    },
+    async () => text(await call('POST', '/api/uploads/link')),
+  );
+
+  server.registerTool(
     'get_download_link',
     {
       title: 'Download link',
