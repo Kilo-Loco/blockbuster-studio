@@ -20,6 +20,8 @@ import { detectSourceFromUrl } from './loras/import';
 import { hasTrigger, isVideoLora } from './loras/usage';
 import { resolveSeed } from './pipeline/media';
 import { CueSchema, SoundSchema } from './pipeline/sound';
+import { MING_MAX_IMAGES } from './comfy/workflows';
+import { MingLayoutSchema, buildMingPrompt, type MingLayout } from './pipeline/ming_prompt';
 import type { AspectRatio, Asset, Character, Job, Location, Lora, LoraRef, ProjectDetail, Shot, ShotLoraUse, Style, SystemInfo, VideoModelId } from '../shared/types';
 
 /** Calls the studio's own routes (app.request) with the given headers. */
@@ -27,7 +29,7 @@ export type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
 
 const INSTRUCTIONS = `Blockbuster Studio renders short films on this pod's GPU: storyboard frames (images), then clips (video), then an exported film.
 Workflow: studio_status → create_storyboard with validate=true, fix any errors, then again without validate → generate_frames → wait_for_jobs until done → review_asset on each frame → update_shot / generate_frames again for any that are wrong → build_storyboard_sheet, and show the user that page before rendering clips → animate_shots → wait_for_jobs → review_asset on each clip → generate_voices (every line spoken in its character's voice) → wait_for_jobs → export_film → wait_for_jobs → get_download_link.
-Pictures: generate_image makes any picture from text or from up to 3 reference pictures (put a character into a place, change a pose). Use it when a shot's own frame isn't good enough, then put the best take in the shot with choose_take keyframeAssetId. Send the user's own pictures with create_upload_link, cut one view or a face out of a sheet with crop_image, and attach the good ones with update_character and update_location before generate_frames, which uses them as references.
+Pictures: generate_image makes any picture from text or from up to 8 reference pictures (put a character into a place, change a pose). Use it when a shot's own frame isn't good enough, then put the best take in the shot with choose_take keyframeAssetId. Send the user's own pictures with create_upload_link, cut one view or a face out of a sheet with crop_image, and attach the good ones with update_character and update_location before generate_frames, which uses them as references.
 Look: set newProject.style (or update_project style) for anything that isn't photographic, for example hand-drawn anime.
 Voices: give each speaking character a voice description in create_storyboard (characters[].voice) or with set_voice; generate_voices designs those voices, then renders the lines. With several characters in a shot, set update_shot dialogueSpeakerId to say who speaks.
 New characters: build_character makes a character from one chosen image (generate_character_looks renders candidates to pick from with review_asset, or use any uploaded photo): its sheets, a varied training set and a LoRA, in one job. Characters created by create_storyboard get plain reference images instead; build them when a character matters.
@@ -210,7 +212,7 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     'studio_status',
     {
       title: 'Studio status',
-      description: 'GPU, whether the render engine is up, which picture engines (engines: zimage, qwen_edit) and video model are installed and the clip lengths it accepts, model downloads still running, and how many jobs are queued. Call this first.',
+      description: 'GPU, whether the render engine is up, which picture engines (engines: zimage, qwen_edit, ming_image) and video model are installed and the clip lengths it accepts, model downloads still running, and how many jobs are queued. Call this first.',
       annotations: { readOnlyHint: true },
     },
     async () => {
@@ -845,11 +847,12 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     {
       title: 'Generate an image',
       description:
-        `Renders pictures from a prompt, optionally from reference pictures: a character look, an empty location, a prop, or a finished frame for a shot. engine 'zimage' (default without references) draws from text; 'qwen_edit' (default with references) follows an instruction about 1-3 pictures, called "image 1", "image 2" in the prompt. References work best with one clear subject each, the background first. The asset ids are in the job's outputAssetIds: check them with review_asset, then use choose_take, update_character or update_location.`,
+        `Renders pictures from a prompt, optionally from reference pictures: a character look, an empty location, a prop, or a finished frame for a shot. engine 'zimage' (default without references) draws from text; 'qwen_edit' (default with references) follows an instruction about 1-3 pictures, called "image 1", "image 2" in the prompt; 'ming_image' does both, with up to ${MING_MAX_IMAGES} references (opt-in; studio_status engines). For ming_image, describe a shot with layout, the structure it was trained on, and one character or prop in plain sentences. With references, say what comes from which image. References work best with one clear subject each, the background first. The asset ids are in the job's outputAssetIds: check them with review_asset, then use choose_take, update_character or update_location.`,
       inputSchema: {
-        prompt: z.string().trim().min(1).describe('Plain sentences'),
-        referenceAssetIds: z.array(z.string()).max(3).default([]).describe('Image assets in order: image 1, image 2, …'),
-        engine: z.enum(['zimage', 'qwen_edit']).optional(),
+        prompt: z.string().optional().describe('Plain sentences. Required unless layout is given'),
+        layout: MingLayoutSchema.optional().describe('ming_image only, instead of prompt: the picture as layers with positions and colors'),
+        referenceAssetIds: z.array(z.string()).max(MING_MAX_IMAGES).default([]).describe('Image assets in order: image 1, image 2, …'),
+        engine: z.enum(['zimage', 'qwen_edit', 'ming_image']).optional(),
         aspect: z.enum(ASPECTS).default('16:9').describe('qwen_edit follows the shape of image 1 instead'),
         count: z.number().int().min(1).max(4).default(1).describe('Takes with different seeds'),
         seed: z.number().int().nonnegative().optional().describe('Default random; the answer says which was used'),
@@ -859,21 +862,28 @@ function buildServer(comfy: ComfyClient, call: <T>(method: string, path: string,
     },
     async (args) => {
       const a = args as {
-        prompt: string; referenceAssetIds: string[]; engine?: 'zimage' | 'qwen_edit';
+        prompt?: string; layout?: MingLayout; referenceAssetIds: string[]; engine?: 'zimage' | 'qwen_edit' | 'ming_image';
         aspect: AspectRatio; count: number; seed?: number; loras: LoraArg[]; projectId?: string;
       };
       const refs = a.referenceAssetIds;
-      const engine = a.engine ?? (refs.length ? 'qwen_edit' : 'zimage');
-      if (engine === 'zimage' && refs.length) throw new ToolError('zimage draws from text only. Use qwen_edit with reference images.');
+      const engine = a.engine ?? (a.layout ? 'ming_image' : refs.length ? 'qwen_edit' : 'zimage');
+      if (a.layout && a.prompt?.trim()) throw new ToolError('Pass prompt or layout, not both.');
+      if (a.layout && engine !== 'ming_image') throw new ToolError(`layout only works with engine "ming_image" (got "${engine}").`);
+      const prompt = a.layout ? buildMingPrompt(a.layout, a.aspect) : a.prompt?.trim();
+      if (!prompt) throw new ToolError('Pass a prompt (or a layout for ming_image).');
+      if (engine === 'zimage' && refs.length) throw new ToolError('zimage draws from text only. Use qwen_edit or ming_image with reference images.');
       if (engine === 'qwen_edit' && (refs.length < 1 || refs.length > 3)) throw new ToolError(`qwen_edit needs 1 to 3 reference images (got ${refs.length}).`);
       const info = await call<SystemInfo>('GET', '/api/system');
-      if (!info.engines[engine]) throw new ToolError(`${engine} is not ready on this pod. studio_status shows downloads.`);
+      if (!info.engines[engine]) {
+        const hint = engine === 'ming_image' ? ' It is off by default: set DOWNLOAD_MING_MODELS=true on the pod (about 26 GB).' : ' studio_status shows downloads.';
+        throw new ToolError(`${engine} is not ready on this pod.${hint}`);
+      }
       const picked = await resolveLoras(a.loras);
       const wrong = picked.find((p) => p.lora.family !== engine);
       if (wrong) throw new ToolError(`"${wrong.lora.name}" is made for ${LORA_FAMILY_LABEL[wrong.lora.family]}, so ${engine} can't use it.`);
       await requireImages(refs);
       const seed = resolveSeed(a.seed);
-      const job = await call<Job>('POST', '/api/generate', { engine, prompt: a.prompt, aspect: a.aspect, count: a.count, seed, loras: picked.map((p) => p.ref), inputAssetIds: refs.length ? refs : undefined, projectId: a.projectId });
+      const job = await call<Job>('POST', '/api/generate', { engine, prompt, aspect: a.aspect, count: a.count, seed, loras: picked.map((p) => p.ref), inputAssetIds: refs.length ? refs : undefined, projectId: a.projectId });
       return { jobs: [job], info: { engine, seed } };
     },
   );

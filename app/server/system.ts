@@ -30,8 +30,8 @@ async function readModelsStatus(): Promise<ModelGroupStatus[]> {
   }
 }
 
-const ALL_TRUE: Record<EngineId, boolean> = { zimage: true, qwen_edit: true, qwen_angle: true, wan_i2v: true, wan_t2v: true, wan_animate: true, wan_control: true, wan_vace: true, h3_ref: true, ltx_ic: true, upscale_4k: true, sound: true };
-const ALL_FALSE: Record<EngineId, boolean> = { zimage: false, qwen_edit: false, qwen_angle: false, wan_i2v: false, wan_t2v: false, wan_animate: false, wan_control: false, wan_vace: false, h3_ref: false, ltx_ic: false, upscale_4k: false, sound: false };
+const ALL_TRUE: Record<EngineId, boolean> = { zimage: true, qwen_edit: true, ming_image: true, qwen_angle: true, wan_i2v: true, wan_t2v: true, wan_animate: true, wan_control: true, wan_vace: true, h3_ref: true, ltx_ic: true, upscale_4k: true, sound: true };
+const ALL_FALSE: Record<EngineId, boolean> = { zimage: false, qwen_edit: false, ming_image: false, qwen_angle: false, wan_i2v: false, wan_t2v: false, wan_animate: false, wan_control: false, wan_vace: false, h3_ref: false, ltx_ic: false, upscale_4k: false, sound: false };
 
 /** Which engines' own model files are present, plus the opt-in MiniMax H3 and LTX-2.5 video backends. */
 export type FileAvailability = Record<EngineId, boolean> & { minimax_h3: boolean; ltx_2_5: boolean };
@@ -40,6 +40,7 @@ export async function computeFileAvailability(comfy: ComfyClient): Promise<FileA
   if (COMFY_MOCK)
     return {
       ...ALL_TRUE,
+      ming_image: process.env.MOCK_MING === '1',
       h3_ref: process.env.MOCK_MINIMAX === '1',
       minimax_h3: process.env.MOCK_MINIMAX === '1',
       ltx_2_5: process.env.MOCK_LTX === '1',
@@ -69,6 +70,7 @@ export async function computeFileAvailability(comfy: ComfyClient): Promise<FileA
       result[engine] = ENGINE_FILES[engine].every((f) => available.has(f));
     }
     result.minimax_h3 = H3_FILES.every((f) => available.has(f)) && Boolean(info?.MiniMaxH3ImageToVideo);
+    result.ming_image = result.ming_image && Boolean(info?.TextEncodeMingImageEdit);
     result.h3_ref = result.h3_ref && Boolean(info?.MiniMaxH3ReferenceToVideo);
     result.ltx_2_5 = LTX_FILES.every((f) => available.has(f)) && Boolean(info?.LTXVDualCFGGuider);
     result.wan_vace = result.wan_vace && Boolean(info?.WanVaceToVideo);
@@ -126,6 +128,7 @@ export async function computeEngineAvailability(comfy: ComfyClient): Promise<Rec
 const ENGINE_GROUPS: Record<EngineId, ModelGroupId[][]> = {
   zimage: [['image']],
   qwen_edit: [['edit']],
+  ming_image: [['ming']],
   qwen_angle: [['edit']],
   wan_i2v: [['video'], ['minimax'], ['ltx']],
   wan_t2v: [['t2v'], ['image', 'video'], ['minimax'], ['ltx']],

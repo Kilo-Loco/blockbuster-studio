@@ -71,6 +71,7 @@ beforeAll(async () => {
     MOCK_COMFY_PORT: String(comfyPort),
     MOCK_COMFY_OUTPUT_DIR: path.join(dataDir, 'mock-comfy-output'),
     MOCK_DELAY_MS: '300',
+    MOCK_MING: '1',
     PORT: String(serverPort),
     HOST: '127.0.0.1',
     COMFY_MOCK: '1',
@@ -645,6 +646,42 @@ describe('MCP server', () => {
     expect((await call('preview_shot', { shotId })).data.keyframePrompt).toContain('35mm film');
     await call('update_project', { projectId, style: '' });
     expect((await call('preview_shot', { shotId })).data.keyframePrompt).toContain('photorealistic');
+  }, 60000);
+
+  it('draws a layered picture from references with Ming', async () => {
+    const style = 'Hand-drawn 2D anime, flat cel shading';
+    const refs = [];
+    for (const color of ['blue', 'olive']) {
+      const file = path.join(dataDir, `${color}.png`);
+      execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=${color}:size=300x200`, '-frames:v', '1', file]);
+      const form = new FormData();
+      form.set('file', new File([fs.readFileSync(file)], `${color}.png`, { type: 'image/png' }));
+      refs.push((await (await fetch(`${base}/api/uploads`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: form })).json() as any).id);
+    }
+    const layout = {
+      lighting: 'Midday sun from the upper left',
+      style: `${style}, wide shot`,
+      layers: [
+        { description: 'The sky from image 1', box: { cx: 0.5, cy: 0.5, w: 1, h: 1 }, relation: 'Background', colors: ['#2f7fd6'] },
+        { description: 'The man from image 2, falling', box: { cx: 0.5, cy: 0.45, w: 0.4, h: 0.7 }, relation: 'In front of the sky', colors: ['#6B7340'] },
+      ],
+    };
+    const pictures = await call('generate_image', { layout, referenceAssetIds: refs, count: 2, seed: 7 });
+    expect(pictures.data).toMatchObject({ engine: 'ming_image', seed: 7 });
+    const done = await waitAll(pictures.data.jobIds);
+    expect(done.failed, JSON.stringify(done)).toBe(0);
+    const frames = done.jobs[0].outputAssetIds;
+    expect(frames).toHaveLength(2);
+    const frame = await json(api(`/api/assets/${frames[1]}`));
+    expect(frame).toMatchObject({ engine: 'ming_image', params: { seed: 8 } });
+    expect(JSON.parse(frame.prompt).layers[1].coordinates).toBe('cx: 0.500, cy: 0.450, w: 0.400, h: 0.700');
+
+    for (const bad of [
+      { prompt: 'x', layout },
+      { layout, engine: 'zimage' },
+      { layout: { ...layout, layers: [{ ...layout.layers[1], box: { cx: 0.9, cy: 0.5, w: 0.4, h: 0.5 } }] } },
+    ])
+      expect((await call('generate_image', bad)).isError, JSON.stringify(bad).slice(0, 80)).toBe(true);
   }, 60000);
 
   it('builds character sheets and a scene reference sheet, and sets scene previs fields, via MCP', async () => {

@@ -571,6 +571,33 @@
       ]
     },
     {
+      "id": "ming",
+      "label": "Ming-Image 0.2 Design (pictures from text or references)",
+      "env": "DOWNLOAD_MING_MODELS",
+      "default": false,
+      "$comment": "Opt-in picture engine (inclusionAI, MIT): one checkpoint for text-to-image and for editing with up to 8 reference images. Needs ComfyUI v0.38.0 or later. ~26 GB.",
+      "files": [
+        {
+          "repo": "Comfy-Org/Ming-Image",
+          "path": "diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
+          "dest": "diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
+          "bytes": 6175239953
+        },
+        {
+          "repo": "Comfy-Org/Ming-Image",
+          "path": "text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
+          "dest": "text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
+          "bytes": 19507670525
+        },
+        {
+          "repo": "Comfy-Org/Ming-Image",
+          "path": "vae/ming_image_vae_bf16.safetensors",
+          "dest": "vae/ming_image_vae_bf16.safetensors",
+          "bytes": 253816696
+        }
+      ]
+    },
+    {
       "id": "upscale",
       "label": "SeedVR2 7B (4K upscale)",
       "env": "DOWNLOAD_UPSCALE_MODELS",
