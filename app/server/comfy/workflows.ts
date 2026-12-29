@@ -1,7 +1,8 @@
 // ComfyUI API-format workflow builders.
 //
 // Every graph here mirrors a Comfy-Org official template (workflow_templates repo, Sept 2026):
-//   image_z_image_turbo.json, image_qwen_image_edit_2511.json, video_wan2_2_14B_i2v.json, video_wan2_2_14B_t2v.json,
+//   image_z_image_turbo.json, image_qwen_image_edit_2511.json, image_ming_image_01_design_t2i.json and
+//   image_ming_image_01_design_image_edit.json (both load the 0.2 weights despite the name), video_wan2_2_14B_i2v.json, video_wan2_2_14B_t2v.json,
 //   video_minimax_h3_i2v.json, video_ltx2_5_i2v.json, video_ltx2_5_t2v.json, video_ltx2_5_flf2v.json
 // and is validated against a real ComfyUI instance by `npm run validate:workflows`.
 
@@ -21,6 +22,11 @@ export const MODEL_FILES = {
     vae: 'qwen_image_vae.safetensors',
     lightning: 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors',
     angles: 'qwen-image-edit-2511-multiple-angles-lora.safetensors',
+  },
+  ming: {
+    unet: 'ming_image_0.2_design_int8_convrot.safetensors',
+    clip: 'ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors',
+    vae: 'ming_image_vae_bf16.safetensors',
   },
   wan: {
     clip: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
@@ -206,6 +212,51 @@ export function buildQwenEdit(p: QwenEditParams): ApiWorkflow {
   });
   const dec = g.add('VAEDecode', { samples: g.out(ks), vae: g.out(vae) });
   g.add('SaveImage', { images: g.out(dec), filename_prefix: p.filenamePrefix ?? 'studio/qwen_edit' }, 'output');
+  return g.nodes;
+}
+
+// ───────────────────────────── Ming-Image 0.2 Design (text, or reference images + text → image) ─────────────────────────────
+
+export const MING_MAX_IMAGES = 8;
+
+export interface MingImageParams {
+  /** ComfyUI input filenames (already uploaded), 0..8. The node stretches every image to the first one's size and
+   *  the output should match it, so callers fit them all to width×height first. */
+  images?: string[];
+  /** Plain sentences, or the layered JSON caption the model was trained on (pipeline/ming_prompt.ts). */
+  prompt: string;
+  width: number;
+  height: number;
+  seed: number;
+  filenamePrefix?: string;
+}
+
+/** 12 steps, no CFG and no negative prompt, as in the templates; editing uses their LCM sampler. */
+export function buildMingImage(p: MingImageParams): ApiWorkflow {
+  const images = p.images ?? [];
+  if (images.length > MING_MAX_IMAGES) throw new Error(`Ming Image takes at most ${MING_MAX_IMAGES} images`);
+  const g = new Graph();
+  const unet = g.add('UNETLoader', { unet_name: MODEL_FILES.ming.unet, weight_dtype: 'default' });
+  const clip = g.add('CLIPLoader', { clip_name: MODEL_FILES.ming.clip, type: 'qwen_image', device: 'default' });
+  const vae = g.add('VAELoader', { vae_name: MODEL_FILES.ming.vae });
+  const model = g.add('ModelSamplingFlux', { model: g.out(unet), max_shift: 1.15, base_shift: 0.5, width: p.width, height: p.height });
+  let positive: string;
+  if (images.length) {
+    const refs = Object.fromEntries(images.map((image, i) => [`images.image_${i + 1}`, g.out(g.add('LoadImage', { image }))]));
+    positive = g.add('TextEncodeMingImageEdit', { clip: g.out(clip), vae: g.out(vae), prompt: p.prompt, ...refs });
+  } else {
+    positive = g.add('CLIPTextEncode', { text: p.prompt, clip: g.out(clip) });
+  }
+  const sampler = images.length ? g.add('SamplerLCM', { s_noise: 1.02, s_noise_end: 1, noise_clip_std: 0 }) : g.add('KSamplerSelect', { sampler_name: 'euler' });
+  const sampled = g.add('SamplerCustomAdvanced', {
+    noise: g.out(g.add('RandomNoise', { noise_seed: clampSeed(p.seed) })),
+    guider: g.out(g.add('BasicGuider', { model: g.out(model), conditioning: g.out(positive) })),
+    sampler: g.out(sampler),
+    sigmas: g.out(g.add('BasicScheduler', { model: g.out(model), scheduler: 'simple', steps: 12, denoise: 1 })),
+    latent_image: g.out(g.add('EmptyLatentImage', { width: p.width, height: p.height, batch_size: 1 })),
+  });
+  const dec = g.add('VAEDecode', { samples: g.out(sampled), vae: g.out(vae) });
+  g.add('SaveImage', { images: g.out(dec), filename_prefix: p.filenamePrefix ?? 'studio/ming' }, 'output');
   return g.nodes;
 }
 
@@ -1233,6 +1284,7 @@ export const LTX_LAYOUT_FILES = [...LTX_FILES, MODEL_FILES.ltx.icLoraLayout];
 export const ENGINE_FILES = {
   zimage: [MODEL_FILES.zimage.unet, MODEL_FILES.zimage.clip, MODEL_FILES.zimage.vae],
   qwen_edit: [MODEL_FILES.qwenEdit.unet, MODEL_FILES.qwenEdit.clip, MODEL_FILES.qwenEdit.vae, MODEL_FILES.qwenEdit.lightning],
+  ming_image: [MODEL_FILES.ming.unet, MODEL_FILES.ming.clip, MODEL_FILES.ming.vae],
   qwen_angle: [MODEL_FILES.qwenEdit.unet, MODEL_FILES.qwenEdit.clip, MODEL_FILES.qwenEdit.vae, MODEL_FILES.qwenEdit.lightning, MODEL_FILES.qwenEdit.angles],
   wan_i2v: [MODEL_FILES.wan.clip, MODEL_FILES.wan.vae, MODEL_FILES.wan.i2vHigh, MODEL_FILES.wan.i2vLow, MODEL_FILES.wan.i2vLightningHigh, MODEL_FILES.wan.i2vLightningLow],
   wan_t2v: [MODEL_FILES.wan.clip, MODEL_FILES.wan.vae, MODEL_FILES.wan.t2vHigh, MODEL_FILES.wan.t2vLow, MODEL_FILES.wan.t2vLightningHigh, MODEL_FILES.wan.t2vLightningLow],

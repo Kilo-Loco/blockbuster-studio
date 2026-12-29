@@ -7,7 +7,7 @@ following third-party software and model weights, each under its own license.
 
 | Component | License | Notes |
 |---|---|---|
-| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | GPL-3.0 | Run as a separate, unmodified, headless process (pinned commit `1568e6cfd04586a4b3c4e1817ea7dde09b1bf9e7`), driven over its local HTTP/WebSocket API. We do not link against, fork, or modify its source. |
+| [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | GPL-3.0 | Run as a separate, unmodified, headless process (pinned commit `6b747c0428c343e1417219641db93a4fb7cb69ae`), driven over its local HTTP/WebSocket API. We do not link against, fork, or modify its source. |
 | [runpod/pytorch](https://hub.docker.com/r/runpod/pytorch) base image | various (PyTorch: BSD-3-Clause, CUDA: NVIDIA EULA) | Base container image. |
 | [ComfyUI-SeedVR2_VideoUpscaler](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) (numz, pinned commit `4490bd1f482e026674543386bb2a4d176da245b9`, + its diffusers, peft, opencv-python, …) | Apache-2.0 | ComfyUI custom node pack for the opt-in 4K export upscale. Installed unmodified in the image. |
 | [huggingface_hub](https://github.com/huggingface/huggingface_hub) | Apache-2.0 | Model downloader. |
@@ -25,6 +25,7 @@ following third-party software and model weights, each under its own license.
 | Qwen-Image-Edit-2511 | Apache-2.0 | [Comfy-Org/Qwen-Image-Edit_ComfyUI](https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI) |
 | Qwen-Image-Edit-2511 Lightning LoRA | Apache-2.0 | [lightx2v/Qwen-Image-Edit-2511-Lightning](https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning) |
 | Qwen-Image-Edit-2511 Multiple-Angles LoRA | Apache-2.0 | [fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA](https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA) |
+| Ming-Image 0.2 Design (int8 transformer, Ling-mini 2.0 text encoder, VAE): pictures from text or up to 8 references, **opt-in, off by default** (`DOWNLOAD_MING_MODELS=true`) | MIT | [Comfy-Org/Ming-Image](https://huggingface.co/Comfy-Org/Ming-Image) (original: [inclusionAI/Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design)) |
 | Qwen3-TTS 12Hz 1.7B VoiceDesign and Base (character voices, run by `docker/tts/server.py`) | Apache-2.0 | [Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign), [Qwen/Qwen3-TTS-12Hz-1.7B-Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) |
 | Wan 2.2 lightx2v 4-step LoRAs (I2V/T2V) | Apache-2.0 | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged) |
 | MiniMax H3 (fl2va int8, Qwen3-VL text encoder, VAEs, 4-step turbo LoRA): **opt-in, off by default** (`DOWNLOAD_MINIMAX_MODELS=true`) | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE): not Apache/MIT. Excludes the US, EU, UK and South Korea unless licensed by MiniMax; requires "Powered by MiniMax H3" (shown in the studio when active); outputs may not train other models; publicly posted outputs must be disclosed as machine-generated. Whoever deploys a pod with it enabled is responsible for complying. | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) |

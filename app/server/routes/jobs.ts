@@ -13,7 +13,9 @@ export const jobsRoutes = new Hono();
 function generateTitle(req: GenerateRequest): string {
   const model = (req.videoModel && VIDEO_MODEL_LABEL[req.videoModel]) || req.engine;
   const names = (Array.isArray(req.loras) ? req.loras : []).map((l) => lorasRepo.get(l.loraId)?.name).filter(Boolean);
-  return `${[model, ...names].join(' + ')}: ${(req.prompt ?? '').slice(0, 60)}`;
+  // A layered Ming caption is JSON; its first layer says what the picture is.
+  const layered = (req.prompt ?? '').startsWith('{') ? /"description":\s*"([^"]+)/.exec(req.prompt)?.[1] : undefined;
+  return `${[model, ...names].join(' + ')}: ${(layered ?? req.prompt ?? '').slice(0, 60)}`;
 }
 
 jobsRoutes.post('/api/generate', async (c) => {

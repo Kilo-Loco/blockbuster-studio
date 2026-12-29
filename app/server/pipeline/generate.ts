@@ -16,6 +16,8 @@ import {
   buildLtxIc,
   buildMiniMaxH3Ref,
   buildQwenEdit,
+  buildMingImage,
+  MING_MAX_IMAGES,
   buildWanAnimate2,
   buildWanFunControl,
   buildWanVace,
@@ -43,6 +45,9 @@ import {
   uploadAssetToComfy,
 } from './media';
 import { computeFileAvailability, isEngineAvailable } from '../system';
+
+/** Longest part of a recording Perform uses, in seconds. */
+const PERFORM_MAX_SEC = 30;
 
 const execFileAsync = promisify(execFile);
 
@@ -151,6 +156,35 @@ export function registerGenerateRunner() {
               origin: 'generated',
               prompt: req.prompt,
               engine: 'qwen_edit',
+              params: { ...req, seed },
+              jobId: job.id,
+              projectId: req.projectId,
+              shotId: req.shotId,
+            });
+            ctx.addOutput(asset.id);
+          }
+          if (ctx.isCanceled()) return;
+        }
+        break;
+      }
+      case 'ming_image': {
+        if (loras.length) throw new Error('ming_image does not support LoRAs');
+        const inputs = (req.inputAssetIds ?? []).map(requireAsset);
+        if (inputs.length > MING_MAX_IMAGES) throw new Error(`ming_image takes at most ${MING_MAX_IMAGES} input images`);
+        const size = IMAGE_SIZES[req.aspect];
+        // The model stretches every reference to the first one's size: pad them all to the output size so nobody is distorted.
+        const images: string[] = [];
+        for (const a of inputs) images.push(await ctx.comfy.uploadImage(await fitImageToFrame(assetDiskPath(a), size.width, size.height, 'pad'), `ming_${a.id}_${size.width}x${size.height}.png`));
+        for (let i = 0; i < count; i++) {
+          const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
+          const workflow = buildMingImage({ images, prompt: req.prompt, width: size.width, height: size.height, seed });
+          const promptId = await ctx.comfy.queuePrompt(workflow);
+          await ctx.comfy.waitFor(promptId, workflow, (frac) => ctx.setProgress((i + frac) / count, `Rendering ${i + 1}/${count}`));
+          for (const file of await ctx.comfy.getOutputs(promptId)) {
+            const asset = await saveComfyOutput(ctx.comfy, file, {
+              origin: 'generated',
+              prompt: req.prompt,
+              engine: 'ming_image',
               params: { ...req, seed },
               jobId: job.id,
               projectId: req.projectId,
@@ -477,7 +511,9 @@ export function registerGenerateRunner() {
         // Each segment consumes 81 frames of the recording (~4 min on a 4090). Wan works at 16 fps, so a
         // 30 fps phone clip is resampled to 16 fps first: same motion and audio, about half the render time.
         const fps = WAN_FPS;
-        const frames = Math.round((drive.durationSec ?? 5) * fps);
+        // ComfyUI loads the whole recording into memory, so a long one is trimmed to its first 30 s.
+        const driveSec = drive.durationSec ?? 5;
+        const frames = Math.round(Math.min(driveSec, PERFORM_MAX_SEC) * fps);
         // Segment 1 renders 81 frames; each continuation adds 80 (its first frame overlaps the previous one).
         const segments = Math.max(1, Math.min(8, 1 + Math.ceil(Math.max(0, frames - 81) / 80)));
         // Fit (don't crop) the character into the output frame: a center-crop of a full-body portrait to
@@ -502,8 +538,8 @@ export function registerGenerateRunner() {
           }
         }
         const videoName =
-          (drive.fps ?? 30) > WAN_FPS + 0.5
-            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS), `${drive.id}_16fps.mp4`)
+          (drive.fps ?? 30) > WAN_FPS + 0.5 || driveSec > PERFORM_MAX_SEC
+            ? await ctx.comfy.uploadImage(await resampleVideo(assetDiskPath(drive), WAN_FPS, PERFORM_MAX_SEC), `${drive.id}_16fps.mp4`)
             : (await uploadInputs(ctx, [drive.id]))[0]!;
         const seed = req.seed ?? resolveSeed();
         const workflow = buildWanAnimate2({

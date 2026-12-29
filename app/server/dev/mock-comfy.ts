@@ -49,6 +49,11 @@ const KNOWN_CLASS_TYPES = new Set([
   'FluxKontextImageScale',
   'CFGNorm',
   'TextEncodeQwenImageEditPlus',
+  // Ming-Image 0.2 (opt-in picture engine)
+  'TextEncodeMingImageEdit',
+  'ModelSamplingFlux',
+  'EmptyLatentImage',
+  'SamplerLCM',
   'FluxKontextMultiReferenceLatentMethod',
   'VAEEncode',
   'ModelSamplingSD3',

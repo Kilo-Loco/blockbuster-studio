@@ -441,6 +441,27 @@ describe('guided previs flow: project mode, scene castIds, previs import, render
     expect((await tooMany.json()).error).toMatch(/5 shots but the previs has 4/);
   });
 
+  it('keeps a whole-scene previs longer than 30 s, and refuses to import shots past the end of the video', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-previs-'));
+    const file = path.join(dir, 'sky.mp4');
+    await execFileAsync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=4:d=35', '-pix_fmt', 'yuv420p', file]);
+    const form = new FormData();
+    form.set('file', new File([fs.readFileSync(file)], 'sky.mp4', { type: 'video/mp4' }));
+    const asset = await (await api('/api/uploads', { method: 'POST', body: form })).json();
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(asset.durationSec).toBeCloseTo(35, 0);
+
+    const project = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Long previs', aspect: '16:9' }) })).json();
+    const scene = await (await api(`/api/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ title: 'EXT. SKY' }) })).json();
+    await api(`/api/scenes/${scene.id}`, { method: 'PATCH', body: JSON.stringify({ previsAssetId: asset.id, previsDepthAssetId: asset.id }) });
+    const seq = (end: number) => ({ sequences: [{ name: 'sky', shots: [{ start_s: 0, end_s: 27 }, { start_s: 27, end_s: end }] }] });
+    const short = await api(`/api/scenes/${scene.id}/previs/import`, { method: 'POST', body: JSON.stringify({ sequences: seq(43) }) });
+    expect(short.status).toBe(400);
+    expect((await short.json()).error).toMatch(/35\.0 s but this sequence needs 43\.0 s/);
+    const ok = await (await api(`/api/scenes/${scene.id}/previs/import`, { method: 'POST', body: JSON.stringify({ sequences: seq(35) }) })).json();
+    expect(ok.shots.map((s: { durationSec: number }) => s.durationSec)).toEqual([27, 8]);
+  });
+
   it('picks a sequence by index, and the old top-level { shots: [...] } shape still works', async () => {
     const project = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'Two sequences', aspect: '16:9' }) })).json();
     const scene = await (await api(`/api/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ title: 'INT. TWO SEQ' }) })).json();

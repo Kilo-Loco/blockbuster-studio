@@ -1,10 +1,11 @@
 // 'location_establishing' job: Z-Image establishing shot from the location description.
 import { registerRunner } from './queue';
-import { locations as locationsRepo } from '../db';
+import { locations as locationsRepo, projectStyle } from '../db';
 import { emit } from '../events';
 import { buildZImage } from '../comfy/workflows';
 import { IMAGE_SIZES } from '../../shared/presets';
 import { resolveSeed, saveComfyOutput } from './media';
+import { isDrawnStyle } from './prompts';
 import type { AspectRatio } from '../../shared/types';
 
 registerRunner('location_establishing', async (job, ctx) => {
@@ -12,7 +13,8 @@ registerRunner('location_establishing', async (job, ctx) => {
   const locationId = String(params.locationId ?? '');
   const location = locationsRepo.get(locationId);
   if (!location) throw new Error('Location not found');
-  const prompt = params.prompt ?? location.description;
+  const style = projectStyle(job.projectId)?.prompt;
+  const prompt = params.prompt ?? (style && isDrawnStyle(style) ? `${location.description.replace(/[.\s]+$/, '')}. ${style}` : location.description);
   const size = IMAGE_SIZES[params.aspect ?? '16:9'];
   const seed = resolveSeed();
   const workflow = buildZImage({ prompt, width: size.width, height: size.height, seed, batch: 1 });
