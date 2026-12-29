@@ -16,6 +16,8 @@ import {
   buildLtxIc,
   buildMiniMaxH3Ref,
   buildQwenEdit,
+  buildMingImage,
+  MING_MAX_IMAGES,
   buildWanAnimate2,
   buildWanFunControl,
   buildWanVace,
@@ -154,6 +156,35 @@ export function registerGenerateRunner() {
               origin: 'generated',
               prompt: req.prompt,
               engine: 'qwen_edit',
+              params: { ...req, seed },
+              jobId: job.id,
+              projectId: req.projectId,
+              shotId: req.shotId,
+            });
+            ctx.addOutput(asset.id);
+          }
+          if (ctx.isCanceled()) return;
+        }
+        break;
+      }
+      case 'ming_image': {
+        if (loras.length) throw new Error('ming_image does not support LoRAs');
+        const inputs = (req.inputAssetIds ?? []).map(requireAsset);
+        if (inputs.length > MING_MAX_IMAGES) throw new Error(`ming_image takes at most ${MING_MAX_IMAGES} input images`);
+        const size = IMAGE_SIZES[req.aspect];
+        // The model stretches every reference to the first one's size: pad them all to the output size so nobody is distorted.
+        const images: string[] = [];
+        for (const a of inputs) images.push(await ctx.comfy.uploadImage(await fitImageToFrame(assetDiskPath(a), size.width, size.height, 'pad'), `ming_${a.id}_${size.width}x${size.height}.png`));
+        for (let i = 0; i < count; i++) {
+          const seed = req.seed !== undefined ? req.seed + i : resolveSeed();
+          const workflow = buildMingImage({ images, prompt: req.prompt, width: size.width, height: size.height, seed });
+          const promptId = await ctx.comfy.queuePrompt(workflow);
+          await ctx.comfy.waitFor(promptId, workflow, (frac) => ctx.setProgress((i + frac) / count, `Rendering ${i + 1}/${count}`));
+          for (const file of await ctx.comfy.getOutputs(promptId)) {
+            const asset = await saveComfyOutput(ctx.comfy, file, {
+              origin: 'generated',
+              prompt: req.prompt,
+              engine: 'ming_image',
               params: { ...req, seed },
               jobId: job.id,
               projectId: req.projectId,

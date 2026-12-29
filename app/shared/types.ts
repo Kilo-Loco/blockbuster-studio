@@ -8,7 +8,7 @@ export type ISODate = string;
 
 // ───────────────────────────── Models / engines ─────────────────────────────
 
-export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale' | 'sound';
+export type ModelGroupId = 'image' | 'video' | 'edit' | 'perform' | 't2v' | 'voice' | 'minimax' | 'minimax_ref' | 'ltx' | 'control' | 'wan_vace' | 'ltx_ic' | 'ltx_ingredients' | 'upscale' | 'sound' | 'ming';
 
 export interface ModelGroupStatus {
   id: ModelGroupId;
@@ -41,6 +41,7 @@ export interface GatedRefusal {
 export type EngineId =
   | 'zimage' //            text → image  (Z-Image Turbo)
   | 'qwen_edit' //         image(s) + instruction → image  (Qwen-Image-Edit 2511)
+  | 'ming_image' //        text, or 1..8 reference images + instruction → image  (Ming-Image 0.2 Design); opt-in
   | 'qwen_angle' //        image → same scene from another camera angle (multi-angle LoRA)
   | 'wan_i2v' //           image → video  (Wan 2.2 I2V A14B)
   | 'wan_t2v' //           text → video  (Wan 2.2 T2V if installed, else zimage → wan_i2v)
@@ -148,7 +149,7 @@ export interface GenerateRequest {
   count: number;
   seed?: number; // omitted → random per item
   loras?: LoraRef[];
-  /** Reference/input images (asset IDs). qwen_edit: 1..3, qwen_angle: exactly 1, wan_i2v: the start
+  /** Reference/input images (asset IDs). qwen_edit: 1..3, ming_image: 0..8, qwen_angle: exactly 1, wan_i2v: the start
    *  image plus an optional end image (first/last-frame mode). wan_animate: [characterImageAssetId, drivingVideoAssetId]. */
   inputAssetIds?: ID[];
   /** wan_i2v on LTX-2.5 and ltx_ic: an audio asset (≤ 30 s, e.g. a song slice) used as the clip's fixed soundtrack. The
