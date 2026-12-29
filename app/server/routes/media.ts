@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { Hono } from 'hono';
@@ -14,6 +15,61 @@ import type { Context } from 'hono';
 import type { Asset, AssetKind, ID } from '../../shared/types';
 
 const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+
+// Per-link budget for the public signed-upload route: a link can carry a bounded number of files, a bounded
+// total size and a bounded number of concurrent uploads (a 15-minute credential-free link must not become a
+// memory/ffmpeg exhaustion channel). The budget is reserved before a body is read and committed on success.
+const LINK_UPLOAD_MAX_FILES = 20;
+const LINK_UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const LINK_UPLOAD_MAX_IN_FLIGHT = 2;
+const linkUsage = new Map<string, { files: number; bytes: number; inFlight: number; expiresAt: number }>();
+
+function linkEntry(exp: string, sig: string) {
+  const key = `${exp}.${sig}`;
+  const expiresAt = Number(exp) * 1000;
+  if (linkUsage.size > 1000) {
+    const now = Date.now();
+    for (const [k, e] of linkUsage) if (e.expiresAt <= now && e.inFlight === 0) linkUsage.delete(k);
+  }
+  const entry = linkUsage.get(key);
+  if (entry && entry.expiresAt <= Date.now() && entry.inFlight === 0) {
+    linkUsage.delete(key);
+    return { key, files: 0, bytes: 0, inFlight: 0, expiresAt };
+  }
+  return { key, ...(entry ?? { files: 0, bytes: 0, inFlight: 0, expiresAt }) };
+}
+
+/** Reserve one file slot under the link budget. Returns null when the budget is used up. */
+function reserveLinkBudget(exp: string, sig: string, reservedBytes: number): { key: string; expiresAt: number; reservedBytes: number } | null {
+  const entry = linkEntry(exp, sig);
+  if (entry.inFlight >= LINK_UPLOAD_MAX_IN_FLIGHT) return null;
+  if (entry.files >= LINK_UPLOAD_MAX_FILES) return null;
+  if (entry.bytes + reservedBytes > LINK_UPLOAD_MAX_BYTES) return null;
+  linkUsage.set(entry.key, {
+    files: entry.files, bytes: entry.bytes + reservedBytes, inFlight: entry.inFlight + 1, expiresAt: entry.expiresAt,
+  });
+  return { key: entry.key, expiresAt: entry.expiresAt, reservedBytes };
+}
+
+function releaseLinkBudget(key: string, expiresAt: number, reservedBytes: number) {
+  const entry = linkUsage.get(key);
+  if (!entry) return;
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  entry.bytes = Math.max(0, entry.bytes - reservedBytes);
+  entry.expiresAt = expiresAt;
+  if (entry.inFlight === 0 && entry.expiresAt <= Date.now()) linkUsage.delete(key);
+  else linkUsage.set(key, entry);
+}
+
+function commitLinkBudget(key: string, expiresAt: number, reservedBytes: number, actualBytes: number) {
+  const entry = linkUsage.get(key);
+  if (!entry) return;
+  entry.inFlight = Math.max(0, entry.inFlight - 1);
+  entry.files++;
+  entry.bytes = Math.max(0, entry.bytes - reservedBytes + actualBytes);
+  entry.expiresAt = expiresAt;
+  linkUsage.set(key, entry);
+}
 
 /** The path as the caller reaches this pod (through Runpod's proxy or directly). */
 function absoluteUrl(c: Context, urlPath: string): string {
@@ -118,6 +174,40 @@ mediaRoutes.get('/api/assets/:id/frames', async (c) => {
   }
 });
 
+/** Stream a request body to a temp file with a hard byte cap. Returns the file and size, or null when the cap is exceeded. */
+async function streamBodyToFile(req: Request, cap: number): Promise<{ file: string; bytes: number } | null> {
+  const reader = req.body?.getReader();
+  if (!reader) return null;
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bb-up-'));
+  const file = path.join(dir, 'body');
+  const out = await fsp.open(file, 'w');
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) {
+        await reader.cancel().catch(() => undefined);
+        await out.close().catch(() => undefined);
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        return null;
+      }
+      await out.write(Buffer.from(value));
+    }
+    await out.close();
+    if (total === 0) {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      return null;
+    }
+    return { file, bytes: total };
+  } catch (err) {
+    await out.close().catch(() => undefined);
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 const soundtrackUse = (v: unknown) => (v === 'soundtrack' ? 'soundtrack' : 'voice');
 
 /** Store an uploaded file as an asset, normalized to formats every browser and ComfyUI can read. */
@@ -174,12 +264,40 @@ mediaRoutes.put('/up/:exp/:sig/:name', async (c) => {
   const ext = path.extname(name).replace('.', '').toLowerCase();
   const kind = LINK_UPLOAD_KINDS[ext];
   if (!kind) return c.json({ error: `The file name must end in ${Object.keys(LINK_UPLOAD_KINDS).join(', ')} (got "${name}")` }, 400);
-  if (Number(c.req.header('content-length') ?? 0) > MAX_UPLOAD_BYTES) return c.json({ error: 'file too large' }, 400);
-  const bytes = Buffer.from(await c.req.arrayBuffer());
-  if (!bytes.length || bytes.length > MAX_UPLOAD_BYTES) return c.json({ error: bytes.length ? 'file too large' : 'the file is empty' }, 400);
-  if (kind === 'image' && !(await imageSize(bytes))) return c.json({ error: 'Could not read that image' }, 422);
+  // Reserve budget before accepting any body: the in-flight cap bounds how many bodies are read at once, and the
+  // reserved bytes keep the file/GB ceiling honest under parallel PUTs. (Content-Length is advisory only.)
+  const contentLength = Number(c.req.header('content-length') ?? 0);
+  if (contentLength > MAX_UPLOAD_BYTES) return c.json({ error: 'file too large' }, 400);
+  const reservation = reserveLinkBudget(exp, sig, contentLength > 0 ? contentLength : MAX_UPLOAD_BYTES);
+  if (!reservation) return c.json({ error: 'This upload link is full or busy (2 concurrent / 20 files / 2 GB). Ask for a new one.' }, 429);
+  let streamed: { file: string; bytes: number } | null = null;
+  try {
+    streamed = await streamBodyToFile(c.req.raw, MAX_UPLOAD_BYTES);
+  } catch {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json({ error: 'could not read the body' }, 400);
+  }
+  if (!streamed) {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json({ error: 'file too large or empty' }, 400);
+  }
+  let bytes: Buffer;
+  try {
+    bytes = await fsp.readFile(streamed.file);
+  } finally {
+    await fsp.rm(path.dirname(streamed.file), { recursive: true, force: true }).catch(() => undefined);
+  }
+  if (kind === 'image' && !(await imageSize(bytes))) {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json({ error: 'Could not read that image' }, 422);
+  }
   const stored = await storeUpload(kind, bytes, ext, { use: soundtrackUse(c.req.query('use')) });
-  return 'error' in stored ? c.json(stored, 422) : c.json(stored, 201);
+  if ('error' in stored) {
+    releaseLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes);
+    return c.json(stored, 422);
+  }
+  commitLinkBudget(reservation.key, reservation.expiresAt, reservation.reservedBytes, bytes.length);
+  return c.json(stored, 201);
 });
 
 mediaRoutes.get('/api/assets', (c) => {

@@ -186,6 +186,7 @@ The estimate counts reference images, frames and clips with rough minutes.
 | `cancel_job` | cancel |
 | `review_asset` | the contact sheet or downscaled image as image content |
 | `get_download_link` | the 15-minute link |
+| `create_upload_link` | a 15-minute no-credential link that takes uploads (`curl -T face.png "<url>face.png"`; images and videos are kept, audio is a 30 s voice clip unless you add `?use=soundtrack` after the file name, which keeps music/effects whole in 48 kHz stereo); each link is capped at 20 files / 2 GB — treat the link as a secret |
 
 No tool deletes anything or changes settings. The long tools (`generate_*` for frames, clips, voices and sounds, `animate_shots`, `export_film`, `add_soundtrack`) declare
 `execution.taskSupport: "optional"`: a client that sends `params.task` gets an MCP Task that completes
